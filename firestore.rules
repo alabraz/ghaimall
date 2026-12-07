@@ -1,0 +1,377 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------------
+    // PILLAR 1 & 4: GLOBAL SAFETY NET (DEFAULT DENY)
+    // ------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // GLOBAL VALIDATION & RBAC PRIMITIVES (NEVER TRUST CLIENT CLAIMS)
+    // ------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdminEmail() {
+      return isVerifiedUser() && request.auth.token.email == 'muhamadalabraz@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isSuperAdminEmail() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function userProfileExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function getUserRole(uid) {
+      return userProfileExists(uid)
+        ? get(/databases/$(database)/documents/users/$(uid)).data.roleCode
+        : '';
+    }
+
+    function isUserActive(uid) {
+      return userProfileExists(uid) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.isActive == true;
+    }
+
+    function isStaff() {
+      return isSignedIn() && isUserActive(request.auth.uid) && (
+        isAdmin() ||
+        getUserRole(request.auth.uid) in ['MANAGER', 'RECEPTION', 'SALES', 'LAUNDRY_OPS', 'ACCOUNTANT']
+      );
+    }
+
+    function isCourier() {
+      return isSignedIn() && isUserActive(request.auth.uid) &&
+        getUserRole(request.auth.uid) == 'DELIVERY';
+    }
+
+    // ------------------------------------------------------------------------
+    // ENTITY VALIDATION BLUEPRINTS (ANTI-UPDATE-GAP & SIZE BOUNDS)
+    // ------------------------------------------------------------------------
+    function isValidAdminMarker(data) {
+      return data.keys().hasAll(['uid', 'roleCode', 'assignedAt']) &&
+        data.keys().hasOnly(['uid', 'roleCode', 'assignedAt']) &&
+        isValidId(data.uid) &&
+        data.roleCode in ['SUPER_ADMIN', 'ADMIN'] &&
+        data.assignedAt is timestamp;
+    }
+
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'roleCode', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'roleCode', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.roleCode in [
+          'SUPER_ADMIN', 'ADMIN', 'MANAGER', 'RECEPTION',
+          'SALES', 'LAUNDRY_OPS', 'DELIVERY', 'ACCOUNTANT', 'CUSTOMER'
+        ] &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'phone', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'phone', 'buildingCode', 'floorNumber',
+          'apartmentNumber', 'apartmentId', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24 &&
+        (!('buildingCode' in data) || (data.buildingCode is string && data.buildingCode.size() <= 32)) &&
+        (!('floorNumber' in data) || (data.floorNumber is int && data.floorNumber >= 1 && data.floorNumber <= 50)) &&
+        (!('apartmentNumber' in data) || (data.apartmentNumber is string && data.apartmentNumber.size() <= 32)) &&
+        (!('apartmentId' in data) || (data.apartmentId is int && data.apartmentId > 0)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerRecord(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'customerCode', 'fullName', 'primaryPhone',
+          'loyaltyPoints', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'customerCode', 'fullName', 'primaryPhone',
+          'buildingCode', 'floorNumber', 'apartmentNumber',
+          'loyaltyPoints', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.customerCode is string && data.customerCode.size() >= 3 && data.customerCode.size() <= 40 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.primaryPhone is string && data.primaryPhone.size() >= 8 && data.primaryPhone.size() <= 24 &&
+        (!('buildingCode' in data) || (data.buildingCode is string && data.buildingCode.size() <= 32)) &&
+        (!('floorNumber' in data) || (data.floorNumber is int && data.floorNumber >= 1 && data.floorNumber <= 50)) &&
+        (!('apartmentNumber' in data) || (data.apartmentNumber is string && data.apartmentNumber.size() <= 32)) &&
+        data.loyaltyPoints is int && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 10000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidServiceCatalogItem(data) {
+      return data.keys().hasAll(['code', 'nameAr', 'nameEn', 'basePriceIqd', 'estimatedHours', 'isActive', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'nameAr', 'nameEn', 'basePriceIqd', 'estimatedHours', 'imageUrl', 'isActive', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 40 &&
+        data.nameAr is string && data.nameAr.size() >= 2 && data.nameAr.size() <= 120 &&
+        data.nameEn is string && data.nameEn.size() >= 2 && data.nameEn.size() <= 120 &&
+        data.basePriceIqd is int && data.basePriceIqd >= 0 && data.basePriceIqd <= 50000000 &&
+        data.estimatedHours is int && data.estimatedHours >= 1 && data.estimatedHours <= 720 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500)) &&
+        data.isActive is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderRecord(data) {
+      return data.keys().hasAll([
+          'orderNumber', 'customerUid', 'status', 'urgencyTier',
+          'urgencyFeeIqd', 'totalIqd', 'paymentStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderNumber', 'customerUid', 'assignedCourierUid', 'status',
+          'urgencyTier', 'urgencyFeeIqd', 'totalIqd', 'paymentStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 40 &&
+        isValidId(data.customerUid) &&
+        (!('assignedCourierUid' in data) || isValidId(data.assignedCourierUid)) &&
+        data.status in [
+          'New', 'Pickup Scheduled', 'Received', 'Sorting', 'In Progress',
+          'Quality Inspection', 'Ready', 'Out for Delivery', 'Delivered',
+          'Cancelled', 'Returned', 'Reprocessing'
+        ] &&
+        data.urgencyTier in ['standard_48h', 'express_24h'] &&
+        data.urgencyFeeIqd is int && data.urgencyFeeIqd in [0, 2000] &&
+        data.totalIqd is int && data.totalIqd >= 0 && data.totalIqd <= 100000000 &&
+        data.paymentStatus in ['Unpaid', 'Partial', 'Paid'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderPhotoRecord(data, orderId) {
+      return data.keys().hasAll(['orderId', 'uploadedByUid', 'stage', 'storagePath', 'isCustomerVisible', 'createdAt']) &&
+        data.keys().hasOnly(['orderId', 'uploadedByUid', 'stage', 'storagePath', 'isCustomerVisible', 'createdAt']) &&
+        data.orderId == orderId &&
+        isValidId(data.uploadedByUid) &&
+        data.stage in [
+          'Customer Booking', 'Before Pickup', 'Direct Reception',
+          'During Processing', 'Quality Inspection', 'Before Delivery', 'Customer Complaint'
+        ] &&
+        data.storagePath is string && data.storagePath.size() >= 5 && data.storagePath.size() <= 300 &&
+        data.isCustomerVisible is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLoyaltyTx(data) {
+      return data.keys().hasAll(['customerUid', 'txType', 'pointsDelta', 'note', 'createdAt']) &&
+        data.keys().hasOnly(['customerUid', 'txType', 'pointsDelta', 'note', 'createdAt']) &&
+        isValidId(data.customerUid) &&
+        data.txType in ['earn', 'redeem', 'adjust'] &&
+        data.pointsDelta is int && data.pointsDelta >= -50000 && data.pointsDelta <= 50000 &&
+        data.note is string && data.note.size() >= 2 && data.note.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'action', 'targetCollection', 'createdAt']) &&
+        data.keys().hasOnly(['actorUid', 'action', 'targetCollection', 'targetId', 'createdAt']) &&
+        isValidId(data.actorUid) &&
+        data.actorUid == request.auth.uid &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 120 &&
+        data.targetCollection is string && data.targetCollection.size() >= 2 && data.targetCollection.size() <= 80 &&
+        (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128)) &&
+        data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------------
+    // COLLECTION RULES
+    // ------------------------------------------------------------------------
+
+    // 1. Admin markers (Only Super Admin email or existing Admin can manage)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isSignedIn() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) && isSuperAdminEmail() &&
+        isValidAdminMarker(incoming()) && incoming().assignedAt == request.time;
+      allow update: if isValidId(adminUid) && isSuperAdminEmail() &&
+        isValidAdminMarker(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['roleCode', 'assignedAt']);
+      allow delete: if isValidId(adminUid) && isSuperAdminEmail() && adminUid != request.auth.uid;
+    }
+
+    // 2. Non-PII Users & Roles (No self-assigned elevated roles)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || isStaff() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId) && isVerifiedUser() &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (request.auth.uid == userId && incoming().roleCode == 'CUSTOMER' && incoming().isActive == true));
+      allow update: if isValidId(userId) && isVerifiedUser() &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (request.auth.uid == userId &&
+            incoming().roleCode == existing().roleCode &&
+            incoming().isActive == existing().isActive &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 3. Isolated User PII Subcollection (Locked Apartment Details & Contact)
+    match /users/{userId}/private/{docId} {
+      allow get: if isValidId(userId) && isValidId(docId) &&
+        (isAdmin() || isStaff() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create, update: if isValidId(userId) && isValidId(docId) && isAdmin() &&
+        isValidUserPrivateInfo(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+    }
+
+    // 4. Customer CRM Records (Apartment details locked from customer modification)
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) &&
+        (isAdmin() || isStaff() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(customerId) && (isAdmin() || isStaff()) &&
+        isValidCustomerRecord(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(customerId) && isValidCustomerRecord(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isStaff());
+      allow delete: if isValidId(customerId) && isAdmin();
+    }
+
+    // 5. Services Catalog (Publicly browsable for pricing/photos; Admin-only writes)
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if resource.data.isActive == true || isAdmin() || isStaff();
+      allow create: if isValidId(serviceId) && isAdmin() &&
+        isValidServiceCatalogItem(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(serviceId) && isAdmin() &&
+        isValidServiceCatalogItem(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(serviceId) && isAdmin();
+    }
+
+    // 6. Orders (Customers read own & create own; Staff transition; Terminal lock unless Admin)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() || isStaff() ||
+        (isCourier() && existing().assignedCourierUid == request.auth.uid) ||
+        (isSignedIn() && existing().customerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || isStaff() ||
+        (isCourier() && resource.data.assignedCourierUid == request.auth.uid) ||
+        (isSignedIn() && resource.data.customerUid == request.auth.uid);
+      allow create: if isValidId(orderId) && isVerifiedUser() &&
+        isValidOrderRecord(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || isStaff() ||
+          (incoming().customerUid == request.auth.uid &&
+            incoming().status in ['New', 'Pickup Scheduled'] &&
+            incoming().paymentStatus == 'Unpaid')
+        );
+      allow update: if isValidId(orderId) && isVerifiedUser() &&
+        isValidOrderRecord(incoming()) &&
+        incoming().orderNumber == existing().orderNumber &&
+        incoming().customerUid == existing().customerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (!(existing().status in ['Delivered', 'Cancelled']) && (
+            (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedCourierUid', 'paymentStatus', 'updatedAt'])) ||
+            (isCourier() && existing().assignedCourierUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+              incoming().status in ['Pickup Scheduled', 'Received', 'Out for Delivery', 'Delivered'])
+          ))
+        );
+      allow delete: if isValidId(orderId) && isAdmin();
+
+      // 6a. Subcollection: Garment Photos (Master Gate reads parent order)
+      match /photos/{photoId} {
+        allow get: if isValidId(orderId) && isValidId(photoId) && (
+          isAdmin() || isStaff() ||
+          (isCourier() && get(/databases/$(database)/documents/orders/$(orderId)).data.assignedCourierUid == request.auth.uid) ||
+          (isSignedIn() &&
+            get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid &&
+            existing().isCustomerVisible == true)
+        );
+        allow list: if isAdmin() || isStaff() ||
+          (isSignedIn() &&
+            get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid &&
+            resource.data.isCustomerVisible == true);
+        allow create: if isValidId(orderId) && isValidId(photoId) && isVerifiedUser() &&
+          isValidOrderPhotoRecord(incoming(), orderId) &&
+          incoming().uploadedByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/orders/$(orderId)) && (
+            isAdmin() || isStaff() ||
+            (isCourier() && get(/databases/$(database)/documents/orders/$(orderId)).data.assignedCourierUid == request.auth.uid) ||
+            (get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid &&
+              incoming().stage == 'Customer Booking' &&
+              incoming().isCustomerVisible == true)
+          );
+        allow update, delete: if isValidId(orderId) && isValidId(photoId) && isAdmin();
+      }
+    }
+
+    // 7. Loyalty Transactions Ledger (Append-only)
+    match /loyalty_transactions/{txId} {
+      allow get: if isValidId(txId) &&
+        (isAdmin() || isStaff() || (isSignedIn() && existing().customerUid == request.auth.uid));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+      allow create: if isValidId(txId) && (isAdmin() || isStaff()) &&
+        isValidLoyaltyTx(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 8. Audit Logs (Append-only by Admin/Staff; Admin-only reads)
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && (isAdmin() || isStaff()) &&
+        isValidAuditLog(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

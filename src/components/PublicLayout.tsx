@@ -1,0 +1,359 @@
+import React, { useEffect, useState } from 'react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
+import { Bell, Globe, Menu, QrCode, X } from 'lucide-react';
+import { BrandMark } from './BrandMark.tsx';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { QrCodeCanvas } from './QrCodeCanvas.tsx';
+import { useI18n } from '../lib/i18n.tsx';
+import { useAuth } from '../lib/authContext.tsx';
+import { useSiteSettings } from '../lib/siteSettingsContext.tsx';
+import { GHAIMA_EASE } from '../lib/motion.ts';
+
+interface PublicNotifItem {
+  id: string;
+  titleAr: string;
+  titleEn: string;
+  bodyAr: string;
+  bodyEn: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t, locale, toggleLocale } = useI18n();
+  const { actor, isStaff, getIdToken } = useAuth();
+  const { siteConfig, visitorKey } = useSiteSettings();
+  const location = useLocation();
+  const [scrolled, setScrolled] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [showMarketingQr, setShowMarketingQr] = useState(false);
+  const [showNotifs, setShowNotifs] = useState(false);
+  const [notifs, setNotifs] = useState<PublicNotifItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const loadNotifications = async () => {
+    try {
+      const token = await getIdToken();
+      const res = await fetch(`/api/public/notifications?visitorKey=${encodeURIComponent(visitorKey)}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setNotifs(data.notifications ?? []);
+        setUnreadCount(data.unreadCount ?? 0);
+      }
+    } catch {
+      // ignore offline
+    }
+  };
+
+  useEffect(() => {
+    void loadNotifications();
+    const timer = window.setInterval(() => void loadNotifications(), 20000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actor?.profileId, visitorKey]);
+
+  const markNotifsRead = async () => {
+    try {
+      const token = await getIdToken();
+      await fetch('/api/public/notifications/read-all', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ visitorKey }),
+      });
+      setUnreadCount(0);
+      setNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 12);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [location.pathname]);
+
+  const portalPath = actor ? (isStaff ? '/admin' : '/portal') : '/login';
+  const portalLabel = actor
+    ? isStaff
+      ? t('لوحة الإدارة', 'Admin ERP')
+      : t('حسابي', 'My Portal')
+    : t('دخول العميل', 'Sign In');
+
+  const navItems = [
+    { to: '/services', label: t('خدماتنا', 'Services') },
+    { to: '/pricing', label: t('الأسعار', 'Pricing') },
+    { to: '/how-it-works', label: t('طريقة العمل', 'How It Works') },
+    { to: '/track', label: t('تتبع الطلب', 'Track Order') },
+    { to: portalPath, label: portalLabel },
+  ];
+
+  const bookingUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/book` : 'https://ghayma.iq/book';
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header
+        className={`sticky top-0 z-40 transition-colors duration-200 ${
+          scrolled
+            ? 'border-b border-slate-200/80 bg-white/85 backdrop-blur-md'
+            : 'border-b border-slate-200/50 bg-white/70 backdrop-blur-sm'
+        }`}
+      >
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <Link to="/" className="whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 rounded-lg">
+            <BrandMark />
+          </Link>
+
+          {/* Zone 2: 5 concise single-line nav links */}
+          <nav className="hidden md:flex items-center gap-7" aria-label={t('التنقل الرئيسي', 'Main Navigation')}>
+            {navItems.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={({ isActive }) =>
+                  `relative py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    isActive ? 'text-blue-700' : 'text-slate-600 hover:text-slate-950'
+                  }`
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <span>{item.label}</span>
+                    {isActive && (
+                      <motion.span
+                        layoutId="nav-active-underline"
+                        transition={{ duration: 0.2, ease: GHAIMA_EASE }}
+                        className="absolute inset-x-0 -bottom-0.5 h-0.5 rounded-full bg-blue-600"
+                      />
+                    )}
+                  </>
+                )}
+              </NavLink>
+            ))}
+          </nav>
+
+          {/* Zone 3: Notification Bell + Primary CTA */}
+          <div className="flex items-center gap-2.5 shrink-0 relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotifs((v) => !v);
+                if (unreadCount > 0) void markNotifsRead();
+              }}
+              aria-label={t('الإشعارات', 'Notifications')}
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:border-blue-600 hover:text-blue-700"
+            >
+              <Bell className="h-4 w-4" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1 -end-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+            {showNotifs && (
+              <div className="absolute top-12 end-0 z-50 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2 text-xs font-bold text-slate-900">
+                  <span>{t('إشعارات غيمة لوندري', 'Ghayma Alerts')}</span>
+                  <button type="button" onClick={() => setShowNotifs(false)} className="text-slate-400 hover:text-slate-700">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+                  {notifs.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-slate-500">
+                      {t('لا توجد إشعارات جديدة حالياً', 'No notifications yet')}
+                    </p>
+                  ) : (
+                    notifs.map((n) => (
+                      <div key={n.id} className="rounded-xl border border-slate-100 bg-slate-50 p-2.5 text-xs">
+                        <p className="font-bold text-slate-900">{locale === 'ar' ? n.titleAr : n.titleEn}</p>
+                        <p className="mt-0.5 text-slate-600 leading-relaxed">{locale === 'ar' ? n.bodyAr : n.bodyEn}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+            <Link
+              to="/book"
+              className="inline-flex items-center justify-center rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              {t('احجز خدمة', 'Book Service')}
+            </Link>
+            <button
+              type="button"
+              onClick={() => setMobileOpen((v) => !v)}
+              aria-label={t('فتح القائمة', 'Toggle menu')}
+              aria-expanded={mobileOpen}
+              className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700"
+            >
+              {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Drawer */}
+        <AnimatePresence>
+          {mobileOpen && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.18, ease: GHAIMA_EASE }}
+              className="md:hidden border-t border-slate-200 bg-white px-4 py-4"
+            >
+              <nav className="flex flex-col gap-1">
+                {[
+                  ...navItems,
+                  { to: '/about', label: t('من نحن', 'About') },
+                  { to: '/contact', label: t('تواصل معنا', 'Contact') },
+                ].map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    className={({ isActive }) =>
+                      `rounded-xl px-3 py-2.5 text-sm font-medium ${
+                        isActive ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-50'
+                      }`
+                    }
+                  >
+                    {item.label}
+                  </NavLink>
+                ))}
+              </nav>
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  onClick={toggleLocale}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  <Globe className="h-3.5 w-3.5 text-blue-600" />
+                  <span>{locale === 'ar' ? 'English' : 'العربية'}</span>
+                </button>
+                <PWAInstallButton variant="compact" />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </header>
+
+      <main className="flex-1">{children}</main>
+
+      {/* Quiet Architectural Footer */}
+      <footer className="border-t border-slate-200 bg-white">
+        <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
+          <div className="grid grid-cols-1 gap-10 md:grid-cols-4">
+            <div className="space-y-3 md:col-span-2">
+              <BrandMark />
+              <p className="max-w-md text-sm leading-relaxed text-slate-600">
+                {locale === 'ar' ? siteConfig.descriptionAr : siteConfig.descriptionEn}
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <PWAInstallButton variant="compact" />
+                <button
+                  type="button"
+                  onClick={toggleLocale}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-blue-600 hover:text-blue-700 transition-colors"
+                >
+                  <Globe className="h-3.5 w-3.5 text-blue-600" />
+                  <span>{locale === 'ar' ? 'English (LTR)' : 'العربية (RTL)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMarketingQr(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-blue-600 hover:text-blue-700 transition-colors"
+                >
+                  <QrCode className="h-3.5 w-3.5 text-blue-600" />
+                  <span>{t('رمز الحجز السريع (QR)', 'Booking QR')}</span>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">{t('روابط سريعة', 'Navigation')}</h3>
+              <ul className="mt-3 space-y-2 text-sm text-slate-600">
+                <li><Link to="/about" className="hover:text-blue-700">{t('من نحن', 'About Us')}</Link></li>
+                <li><Link to="/services" className="hover:text-blue-700">{t('خدماتنا', 'Services')}</Link></li>
+                <li><Link to="/pricing" className="hover:text-blue-700">{t('قائمة الأسعار', 'Pricing')}</Link></li>
+                <li><Link to="/book" className="hover:text-blue-700">{t('احجز خدمة', 'Book Now')}</Link></li>
+                <li><Link to="/track" className="hover:text-blue-700">{t('تتبع الطلب', 'Track Order')}</Link></li>
+                <li><Link to="/contact" className="hover:text-blue-700">{t('تواصل معنا', 'Contact')}</Link></li>
+              </ul>
+            </div>
+
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">{t('الموقع والتشغيل', 'Location & Hours')}</h3>
+              <ul className="mt-3 space-y-2 text-sm text-slate-600">
+                <li>{locale === 'ar' ? siteConfig.addressAr : siteConfig.addressEn}</li>
+                <li dir="ltr" className="inline-block tabular-nums">{siteConfig.supportPhone}</li>
+                <li dir="ltr" className="block text-xs text-slate-500">{siteConfig.supportEmail}</li>
+                <li>{locale === 'ar' ? siteConfig.hoursAr : siteConfig.hoursEn}</li>
+                <li className="pt-1 text-xs text-slate-400">
+                  {t('العملة المعتمدة: الدينار العراقي (IQD)', 'Currency: Iraqi Dinar (IQD)')}
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="mt-10 flex flex-col gap-2 border-t border-slate-100 pt-6 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+            <span>
+              © {new Date().getFullYear()} {locale === 'ar' ? siteConfig.brandNameAr : siteConfig.brandNameEn} — {t('جميع الحقوق محفوظة', 'All rights reserved')}
+            </span>
+            <span>
+              {t(`التطوير والإدارة التقنية بواسطة ${siteConfig.techPartner}`, `Engineered Technically by ${siteConfig.techPartner}`)}
+            </span>
+          </div>
+        </div>
+      </footer>
+
+      {/* Marketing QR Modal */}
+      {showMarketingQr && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <span className="font-semibold text-slate-900">
+                {t('QR الحجز التسويقي — غيمة لوندري', 'Ghayma Quick Booking QR')}
+              </span>
+              <button
+                type="button"
+                aria-label={t('إغلاق', 'Close')}
+                onClick={() => setShowMarketingQr(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-5 flex flex-col items-center gap-3">
+              <BrandMark compact />
+              <QrCodeCanvas value={bookingUrl} size={180} />
+              <p className="text-xs text-slate-600">
+                {t(
+                  'امسح الرمز للوصول المباشر إلى صفحة الحجز لمجمع دار السلام',
+                  'Scan to open direct booking for Dar Al-Salam Complex',
+                )}
+              </p>
+              <p dir="ltr" className="font-mono text-xs text-slate-500 tabular-nums">+964 770 000 0000</p>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

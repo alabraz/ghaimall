@@ -1,0 +1,6 @@
+{
+  "name": "Ghayma Laundry — غيمة لوندري",
+  "description": "نظام إدارة وتشغيل مغسلة غيمة لوندري لمجمع دار السلام السكني في بغداد، بتطوير تقني من ABRAZ+.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
