@@ -80,14 +80,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setFirebaseUser(user);
       if (user) {
         setSessionBearerToken(null);
-        setLoading(true);
-        void loadBackendActor(user);
-      } else if (!hasSessionBearerToken()) {
-        setLoading(true);
-        void loadBackendActor(null);
-      } else {
-        setLoading(false);
       }
+      setLoading(true);
+      void loadBackendActor(user);
     });
     return unsubscribe;
   }, [loadBackendActor]);

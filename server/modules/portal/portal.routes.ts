@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
 import {
@@ -12,6 +12,7 @@ import {
   employees,
   invoices,
   loyaltyTransactions,
+  notificationPreferences,
   orderItems,
   orderPhotos,
   orderStatusHistory,
@@ -178,9 +179,85 @@ portalRouter.post('/notifications/read-all', requireAuth, async (req: AuthReques
   if (!actor.customerId) return res.json({ ok: true });
   await db
     .update(customerNotifications)
-    .set({ isRead: true })
+    .set({ isRead: true, readAt: new Date() })
     .where(eq(customerNotifications.customerId, actor.customerId));
   return res.json({ ok: true });
+});
+
+portalRouter.post('/notifications/:notificationId/read', requireAuth, async (req: AuthRequest, res) => {
+  const actor = req.actor!;
+  if (!actor.customerId) {
+    return res.status(403).json({ error: 'لا يوجد ملف عميل مرتبط بهذا الحساب' });
+  }
+  const [updated] = await db
+    .update(customerNotifications)
+    .set({ isRead: true, readAt: new Date() })
+    .where(
+      and(
+        eq(customerNotifications.id, req.params.notificationId),
+        eq(customerNotifications.customerId, actor.customerId),
+      ),
+    )
+    .returning();
+
+  if (!updated) {
+    return res.status(404).json({ error: 'الإشعار غير موجود أو غير مصرح بالوصول إليه' });
+  }
+  return res.json({ ok: true, notification: updated });
+});
+
+portalRouter.get('/notification-preferences', requireAuth, async (req: AuthRequest, res) => {
+  const actor = req.actor!;
+  if (!actor.customerId) {
+    return res.json({ preferences: { inAppEnabled: true, whatsappOptIn: true, webPushEnabled: false } });
+  }
+  const [prefs] = await db
+    .select()
+    .from(notificationPreferences)
+    .where(eq(notificationPreferences.customerId, actor.customerId))
+    .limit(1);
+  return res.json({
+    preferences: prefs ?? {
+      inAppEnabled: true,
+      whatsappOptIn: true,
+      webPushEnabled: false,
+    },
+  });
+});
+
+portalRouter.put('/notification-preferences', requireAuth, async (req: AuthRequest, res) => {
+  const actor = req.actor!;
+  if (!actor.customerId) {
+    return res.status(403).json({ error: 'لا يوجد ملف عميل مرتبط بهذا الحساب' });
+  }
+  const schema = z.object({
+    inAppEnabled: z.boolean().optional(),
+    whatsappOptIn: z.boolean().optional(),
+    webPushEnabled: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'بيانات التفضيلات غير صالحة' });
+  }
+  const [saved] = await db
+    .insert(notificationPreferences)
+    .values({
+      customerId: actor.customerId,
+      inAppEnabled: parsed.data.inAppEnabled ?? true,
+      whatsappOptIn: parsed.data.whatsappOptIn ?? true,
+      webPushEnabled: parsed.data.webPushEnabled ?? false,
+    })
+    .onConflictDoUpdate({
+      target: notificationPreferences.customerId,
+      set: {
+        inAppEnabled: parsed.data.inAppEnabled ?? undefined,
+        whatsappOptIn: parsed.data.whatsappOptIn ?? undefined,
+        webPushEnabled: parsed.data.webPushEnabled ?? undefined,
+        updatedAt: new Date(),
+      },
+    })
+    .returning();
+  return res.json({ preferences: saved });
 });
 
 portalRouter.get('/orders/:orderId', requireAuth, async (req: AuthRequest, res) => {

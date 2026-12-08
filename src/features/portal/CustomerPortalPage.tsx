@@ -126,6 +126,8 @@ interface PortalPayload {
     bodyAr: string;
     bodyEn: string;
     isRead: boolean;
+    readAt?: string | null;
+    actionUrl?: string | null;
     createdAt: string;
   }>;
 }
@@ -148,6 +150,15 @@ export const CustomerPortalPage: React.FC = () => {
   const markNotifsReadMutation = useMutation({
     mutationFn: () =>
       apiRequest('/api/portal/notifications/read-all', { method: 'POST', requireAuthToken: true }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['portal-me'] }),
+  });
+
+  const markSingleNotifReadMutation = useMutation({
+    mutationFn: (notificationId: string) =>
+      apiRequest(`/api/portal/notifications/${notificationId}/read`, {
+        method: 'POST',
+        requireAuthToken: true,
+      }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['portal-me'] }),
   });
 
@@ -273,15 +284,44 @@ export const CustomerPortalPage: React.FC = () => {
             )}
           </div>
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {data.notifications.slice(0, 4).map((n) => (
+            {data.notifications.slice(0, 6).map((n) => (
               <div
                 key={n.id}
                 className={`rounded-xl border px-3 py-2.5 text-xs ${
                   n.isRead ? 'border-slate-200 bg-white text-slate-700' : 'border-blue-300 bg-white text-slate-900 font-medium'
                 }`}
               >
-                <p className="font-bold text-slate-950">{locale === 'ar' ? n.titleAr : n.titleEn}</p>
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-bold text-slate-950">{locale === 'ar' ? n.titleAr : n.titleEn}</p>
+                  {!n.isRead ? (
+                    <button
+                      type="button"
+                      onClick={() => markSingleNotifReadMutation.mutate(n.id)}
+                      className="text-[11px] font-semibold text-blue-700 hover:underline shrink-0"
+                    >
+                      {t('تحديد كمقروء', 'Mark Read')}
+                    </button>
+                  ) : (
+                    <span className="text-[10px] text-emerald-700 font-semibold shrink-0">
+                      {t('مقروء', 'Read')}
+                    </span>
+                  )}
+                </div>
                 <p className="mt-0.5 text-slate-600">{locale === 'ar' ? n.bodyAr : n.bodyEn}</p>
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                  <span>{formatBaghdadDateTime(n.createdAt, locale)}</span>
+                  {n.actionUrl && (
+                    <Link
+                      to={n.actionUrl}
+                      onClick={() => {
+                        if (!n.isRead) markSingleNotifReadMutation.mutate(n.id);
+                      }}
+                      className="font-semibold text-blue-700 hover:underline"
+                    >
+                      {t('متابعة الطلب ←', 'Track Order →')}
+                    </Link>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -402,7 +442,7 @@ export const CustomerPortalPage: React.FC = () => {
                           <span>{t('عرض / تحميل الوصل PNG', 'Receipt PNG & PDF')}</span>
                         </button>
                         <QrCodeCanvas
-                          value={`${window.location.origin}/track/${order.orderNumber}`}
+                          value={`${window.location.origin}/track-order/${order.orderNumber}${order.qrToken ? `?token=${order.qrToken}` : ''}`}
                           size={60}
                         />
                       </div>

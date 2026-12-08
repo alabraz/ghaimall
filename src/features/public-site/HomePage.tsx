@@ -169,8 +169,8 @@ export const HomePage: React.FC = () => {
             </h2>
             <p className="mt-2 max-w-2xl text-sm text-slate-600">
               {t(
-                'تسعير واضح لكل قطعة أو متر مربع مع إمكانية اختيار الاستلام بواسطة مندوبنا أو التسليم المباشر في المغسلة.',
-                'Clear per-piece and per-sqm pricing with doorstep courier pickup or direct drop-off.',
+                'تسعير واضح لكل قطعة أو طقم لجميع خدمات الغسل والكوي والأحذية والمفروشات (لا يتوفر غسل السجاد).',
+                'Clear per-piece and per-set pricing across garment care, UV shoe sanitization, and bedding (no carpet washing).',
               )}
             </p>
           </div>
@@ -184,10 +184,10 @@ export const HomePage: React.FC = () => {
         </div>
 
         <StaggerGrid className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-12">
-          {servicesList.slice(0, 4).map((svc, idx) => {
-            const isWide = idx === 0 || idx === 3;
+          {servicesList.slice(0, 6).map((svc, idx) => {
+            const isWide = idx === 0 || idx === 3 || idx === 4;
             return (
-              <StaggerCard key={svc.id} className={isWide ? 'md:col-span-7' : 'md:col-span-5'}>
+              <StaggerCard key={svc.id} className={isWide ? 'md:col-span-6 lg:col-span-6' : 'md:col-span-6 lg:col-span-6'}>
                 <InteractiveSpotlightCard className="h-full">
                   <div className="flex h-full flex-col">
                     {svc.imageUrl && (

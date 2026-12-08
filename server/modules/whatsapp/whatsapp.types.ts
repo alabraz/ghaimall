@@ -29,4 +29,7 @@ export interface SendWhatsAppInput {
   variables?: Record<string, string>;
   customText?: string;
   createdByProfileId?: string;
+  eventType?: string;
+  idempotencyKey?: string;
+  channelMode?: 'auto' | 'whatsapp_web_qr';
 }

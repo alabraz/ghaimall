@@ -1,7 +1,5 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { asc, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
@@ -22,6 +20,8 @@ import {
 } from '../../../src/db/schema.ts';
 import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
+import { defaultMediaStorageAdapter } from '../../utils/objectStorage.ts';
+import { handleOrderStatusTransitionSideEffects } from '../orders/orderLifecycle.service.ts';
 import {
   canAccessOrder,
   hasPermission,
@@ -30,8 +30,6 @@ import {
 } from '../../../src/utils/domainRules.ts';
 
 export const ordersAdminRouter = Router();
-
-const PRIVATE_UPLOADS_DIR = path.resolve(process.cwd(), 'private_uploads', 'orders');
 
 const ALLOWED_MIME_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -266,20 +264,31 @@ ordersAdminRouter.post('/:orderId/status', async (req: AuthRequest, res) => {
         });
     }
 
-    const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId));
-    await tx.insert(customerNotifications).values({
-      customerId: order.customerId,
-      profileId: cust?.profileId ?? null,
-      orderId: order.id,
-      titleAr: `تحديث حالة الطلب ${order.orderNumber}`,
-      titleEn: `Order Status Update (${order.orderNumber})`,
-      bodyAr: `تم تحديث حالة طلبكم إلى: ${parsed.data.newStatus}${parsed.data.note ? ` — ${parsed.data.note}` : ''}`,
-      bodyEn: `Your order status was updated to ${parsed.data.newStatus}`,
-      channel: 'in_app',
-      createdByProfileId: actor.profileId,
-    });
+    if (parsed.data.newStatus !== 'Ready') {
+      const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId));
+      await tx.insert(customerNotifications).values({
+        customerId: order.customerId,
+        profileId: cust?.profileId ?? null,
+        orderId: order.id,
+        titleAr: `تحديث حالة الطلب ${order.orderNumber}`,
+        titleEn: `Order Status Update (${order.orderNumber})`,
+        bodyAr: `تم تحديث حالة طلبكم إلى: ${parsed.data.newStatus}${parsed.data.note ? ` — ${parsed.data.note}` : ''}`,
+        bodyEn: `Your order status was updated to ${parsed.data.newStatus}`,
+        channel: 'in_app',
+        actionUrl: `/track-order/${order.orderNumber}`,
+        createdByProfileId: actor.profileId,
+      });
+    }
 
     return row;
+  });
+
+  const lifecycle = await handleOrderStatusTransitionSideEffects({
+    order: updated,
+    previousStatus: order.status,
+    nextStatus: parsed.data.newStatus,
+    actorProfileId: actor.profileId,
+    actorName: actor.fullName,
   });
 
   await writeAuditLog({
@@ -289,11 +298,16 @@ ordersAdminRouter.post('/:orderId/status', async (req: AuthRequest, res) => {
     action: 'ORDER_STATUS_TRANSITION',
     targetTable: 'orders',
     targetId: order.id,
-    metadata: { from: order.status, to: parsed.data.newStatus, note: parsed.data.note },
+    metadata: {
+      from: order.status,
+      to: parsed.data.newStatus,
+      note: parsed.data.note,
+      lifecycle,
+    },
     ipAddress: req.ip,
   });
 
-  return res.json({ order: updated });
+  return res.json({ order: updated, lifecycle });
 });
 
 const uploadPhotoSchema = z.object({
@@ -335,21 +349,14 @@ ordersAdminRouter.post('/:orderId/photos', async (req: AuthRequest, res) => {
 
   const ext = ALLOWED_MIME_EXT[parsed.data.mimeType];
   const fileUuid = crypto.randomUUID();
-  const relativeStoragePath = path.join(order.id, `${fileUuid}.${ext}`);
-  const resolvedOrderDir = path.resolve(PRIVATE_UPLOADS_DIR, order.id);
+  const objectKey = `orders/${order.id}/${fileUuid}.${ext}`;
+  const relativeStoragePath = `${order.id}/${fileUuid}.${ext}`;
 
-  // Strict path confinement check
-  if (!resolvedOrderDir.startsWith(PRIVATE_UPLOADS_DIR + path.sep)) {
-    return res.status(400).json({ error: 'مسار التخزين غير آمن' });
-  }
-
-  fs.mkdirSync(resolvedOrderDir, { recursive: true });
-  const targetFile = path.resolve(resolvedOrderDir, `${fileUuid}.${ext}`);
-  if (!targetFile.startsWith(resolvedOrderDir + path.sep)) {
-    return res.status(400).json({ error: 'اسم الملف غير صالح' });
-  }
-
-  fs.writeFileSync(targetFile, buffer);
+  const stored = await defaultMediaStorageAdapter.putObject({
+    objectKey,
+    buffer,
+    mimeType: parsed.data.mimeType,
+  });
 
   const [photoRow] = await db
     .insert(orderPhotos)
@@ -357,11 +364,17 @@ ordersAdminRouter.post('/:orderId/photos', async (req: AuthRequest, res) => {
       orderId: order.id,
       orderItemId: parsed.data.orderItemId ?? null,
       stage: parsed.data.stage,
-      storagePath: relativeStoragePath,
+      storagePath: stored.provider === 'local' ? objectKey : relativeStoragePath,
+      storageProvider: stored.provider,
+      bucketName: stored.bucketName,
+      objectKey: stored.objectKey,
+      sha256Hash: stored.sha256Hash,
       mimeType: parsed.data.mimeType,
       sizeBytes: buffer.byteLength,
       damageNotes: parsed.data.damageNotes ?? null,
       isCustomerVisible: parsed.data.isCustomerVisible,
+      deletionStatus: order.status === 'Delivered' ? 'scheduled' : 'active',
+      deleteScheduledAt: order.status === 'Delivered' ? order.mediaDeleteScheduledAt : null,
       uploadedByProfileId: actor.profileId,
       uploadedByName: actor.fullName,
     })
@@ -374,7 +387,13 @@ ordersAdminRouter.post('/:orderId/photos', async (req: AuthRequest, res) => {
     action: 'UPLOAD_ORDER_PHOTO',
     targetTable: 'order_photos',
     targetId: photoRow.id,
-    metadata: { orderId: order.id, stage: parsed.data.stage, sizeBytes: buffer.byteLength },
+    metadata: {
+      orderId: order.id,
+      stage: parsed.data.stage,
+      sizeBytes: buffer.byteLength,
+      storageProvider: stored.provider,
+      objectKey: stored.objectKey,
+    },
     ipAddress: req.ip,
   });
 
@@ -404,12 +423,26 @@ ordersAdminRouter.get('/photos/:photoId/file', async (req: AuthRequest, res) => 
     return res.status(403).json({ error: 'هذه الصورة خاصة بالتشغيل الداخلي فقط' });
   }
 
-  const resolvedFile = path.resolve(PRIVATE_UPLOADS_DIR, photo.storagePath);
-  if (!resolvedFile.startsWith(PRIVATE_UPLOADS_DIR + path.sep) || !fs.existsSync(resolvedFile)) {
+  if (photo.deletionStatus === 'deleted') {
+    return res.status(410).json({
+      error: 'تم حذف الصورة تلقائياً وفق سياسة الاحتفاظ بعد التسليم',
+      deletionStatus: 'deleted',
+      deletedAt: photo.deletedAt,
+    });
+  }
+
+  const provider = (photo.storageProvider === 's3' ? 's3' : 'local') as 's3' | 'local';
+  const key = photo.objectKey || photo.storagePath;
+  const fetched = await defaultMediaStorageAdapter.getObjectBuffer({
+    provider,
+    objectKey: key,
+  });
+
+  if (!fetched) {
     return res.status(404).json({ error: 'ملف الصورة غير متوفر' });
   }
 
   res.setHeader('Content-Type', photo.mimeType);
   res.setHeader('Cache-Control', 'private, no-store');
-  return res.sendFile(resolvedFile);
+  return res.send(fetched.buffer);
 });

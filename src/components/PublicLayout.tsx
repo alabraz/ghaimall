@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Bell, Globe, Menu, QrCode, X } from 'lucide-react';
 import { BrandMark } from './BrandMark.tsx';
@@ -9,6 +9,7 @@ import { useI18n } from '../lib/i18n.tsx';
 import { useAuth } from '../lib/authContext.tsx';
 import { useSiteSettings } from '../lib/siteSettingsContext.tsx';
 import { GHAIMA_EASE } from '../lib/motion.ts';
+import { formatBaghdadDateTime } from '../utils/domainRules.ts';
 
 interface PublicNotifItem {
   id: string;
@@ -17,6 +18,8 @@ interface PublicNotifItem {
   bodyAr: string;
   bodyEn: string;
   isRead: boolean;
+  readAt?: string | null;
+  actionUrl?: string | null;
   createdAt: string;
 }
 
@@ -25,6 +28,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
   const { actor, isStaff, getIdToken } = useAuth();
   const { siteConfig, visitorKey } = useSiteSettings();
   const location = useLocation();
+  const navigate = useNavigate();
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showMarketingQr, setShowMarketingQr] = useState(false);
@@ -73,6 +77,30 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const handleNotificationClick = async (n: PublicNotifItem) => {
+    if (!n.isRead) {
+      try {
+        const token = await getIdToken();
+        await fetch(`/api/public/notifications/${encodeURIComponent(n.id)}/read`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ visitorKey }),
+        });
+        setNotifs((prev) => prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item)));
+        setUnreadCount((c) => Math.max(0, c - 1));
+      } catch {
+        // ignore
+      }
+    }
+    setShowNotifs(false);
+    if (n.actionUrl) {
+      navigate(n.actionUrl);
+    }
+  };
+
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 12);
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -94,7 +122,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
     { to: '/services', label: t('خدماتنا', 'Services') },
     { to: '/pricing', label: t('الأسعار', 'Pricing') },
     { to: '/how-it-works', label: t('طريقة العمل', 'How It Works') },
-    { to: '/track', label: t('تتبع الطلب', 'Track Order') },
+    { to: '/track-order', label: t('تتبع الطلب', 'Track Order') },
     { to: portalPath, label: portalLabel },
   ];
 
@@ -149,10 +177,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
           <div className="flex items-center gap-2.5 shrink-0 relative">
             <button
               type="button"
-              onClick={() => {
-                setShowNotifs((v) => !v);
-                if (unreadCount > 0) void markNotifsRead();
-              }}
+              onClick={() => setShowNotifs((v) => !v)}
               aria-label={t('الإشعارات', 'Notifications')}
               className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:border-blue-600 hover:text-blue-700"
             >
@@ -167,9 +192,25 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
               <div className="absolute top-12 end-0 z-50 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2 text-xs font-bold text-slate-900">
                   <span>{t('إشعارات غيمة لوندري', 'Ghayma Alerts')}</span>
-                  <button type="button" onClick={() => setShowNotifs(false)} className="text-slate-400 hover:text-slate-700">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void markNotifsRead()}
+                        className="text-[11px] font-semibold text-blue-700 hover:underline"
+                      >
+                        {t('قراءة الكل', 'Mark all read')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={t('إغلاق الإشعارات', 'Close alerts')}
+                      onClick={() => setShowNotifs(false)}
+                      className="text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
                   {notifs.length === 0 ? (
@@ -178,10 +219,25 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
                     </p>
                   ) : (
                     notifs.map((n) => (
-                      <div key={n.id} className="rounded-xl border border-slate-100 bg-slate-50 p-2.5 text-xs">
-                        <p className="font-bold text-slate-900">{locale === 'ar' ? n.titleAr : n.titleEn}</p>
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => void handleNotificationClick(n)}
+                        className={`w-full text-start rounded-xl border p-2.5 text-xs transition-colors ${
+                          n.isRead
+                            ? 'border-slate-100 bg-slate-50 text-slate-700'
+                            : 'border-blue-200 bg-blue-50/70 text-slate-950 hover:bg-blue-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-bold text-slate-900">{locale === 'ar' ? n.titleAr : n.titleEn}</p>
+                          {!n.isRead && <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" />}
+                        </div>
                         <p className="mt-0.5 text-slate-600 leading-relaxed">{locale === 'ar' ? n.bodyAr : n.bodyEn}</p>
-                      </div>
+                        <p className="mt-1 font-mono text-[10px] text-slate-400">
+                          {formatBaghdadDateTime(n.createdAt, locale)}
+                        </p>
+                      </button>
                     ))
                   )}
                 </div>
@@ -289,7 +345,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
                 <li><Link to="/services" className="hover:text-blue-700">{t('خدماتنا', 'Services')}</Link></li>
                 <li><Link to="/pricing" className="hover:text-blue-700">{t('قائمة الأسعار', 'Pricing')}</Link></li>
                 <li><Link to="/book" className="hover:text-blue-700">{t('احجز خدمة', 'Book Now')}</Link></li>
-                <li><Link to="/track" className="hover:text-blue-700">{t('تتبع الطلب', 'Track Order')}</Link></li>
+                <li><Link to="/track-order" className="hover:text-blue-700">{t('تتبع الطلب', 'Track Order')}</Link></li>
                 <li><Link to="/contact" className="hover:text-blue-700">{t('تواصل معنا', 'Contact')}</Link></li>
               </ul>
             </div>

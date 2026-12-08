@@ -14,6 +14,7 @@ import {
   permissions,
   serviceItems,
   services,
+  whatsappSettings,
 } from './schema.ts';
 import {
   DAR_AL_SALAM_BUILDINGS,
@@ -84,7 +85,7 @@ export async function seedRolesAndPermissions() {
       .onConflictDoNothing({ target: roles.code });
   }
 
-  const allPermCodes = new Set<string>();
+  const allPermCodes = new Set<string>(['media.retention_config']);
   for (const list of Object.values(ROLE_PERMISSION_DEFAULTS)) {
     for (const p of list) allPermCodes.add(p);
   }
@@ -244,37 +245,39 @@ export async function seedDarAlSalamComplex() {
 }
 
 export async function seedCatalogAndFinance() {
-  const initialServices = [
+  const catalogServices = [
     {
       code: 'WASH_FOLD',
-      nameAr: 'الغسيل والعناية اليومية',
-      nameEn: 'Wash & Fold Care',
-      descriptionAr: 'غسيل مخصص حسب نوع القماش ودرجة اللون بمنظفات لطيفة وتعطير متوازن مع طي احترافي.',
-      descriptionEn: 'Fabric-sorted wash using gentle detergents, balanced fragrance, and crisp folding.',
+      nameAr: 'الغسل والكوي',
+      nameEn: 'Wash & Iron',
+      descriptionAr: 'غسيل مخصص حسب نوع القماش ودرجة اللون بمنظفات لطيفة مع كوي بالبخار وطي احترافي.',
+      descriptionEn: 'Fabric-sorted wash using gentle detergents, steam ironing, and crisp folding.',
       imageUrl: '/src/assets/images/hero_ghayma_atelier_1796617071610.jpg',
       pricingMethod: 'per_piece',
       basePriceIqd: 2500,
       estimatedHours: 24,
       termsAr: 'يتم فحص الجيوب والأزرار وتوثيق حالة القطع بالصور قبل البدء.',
       sortOrder: 1,
+      isActive: true,
     },
     {
       code: 'STEAM_PRESS',
-      nameAr: 'الكوي بالبخار الاحترافي',
-      nameEn: 'Steam Pressing',
+      nameAr: 'الكوي فقط',
+      nameEn: 'Ironing Only',
       descriptionAr: 'كوي بالبخار الموزون يحافظ على ألياف الملابس الرسمية والقمصان والعباءات دون لمعان.',
-      descriptionEn: 'Precision steam finishing tailored for shirts, abayas, and formal wear.',
+      descriptionEn: 'Precision steam ironing tailored for shirts, abayas, and formal wear.',
       imageUrl: '/src/assets/images/service_dry_cleaning_1796617071468.jpg',
       pricingMethod: 'per_piece',
       basePriceIqd: 1500,
       estimatedHours: 12,
       termsAr: 'تسلم القطع معلقة أو مطوية حسب رغبة العميل.',
       sortOrder: 2,
+      isActive: true,
     },
     {
       code: 'DRY_CLEAN',
-      nameAr: 'التنظيف الجاف (Dry Clean)',
-      nameEn: 'Luxury Dry Cleaning',
+      nameAr: 'التنظيف الجاف',
+      nameEn: 'Dry Cleaning',
       descriptionAr: 'تنظيف جاف آمن للبدلات الرسمية والفساتين والحرير والصوف مع إزالة البقع المستعصية.',
       descriptionEn: 'Solvent-safe dry cleaning for wool suits, silk dresses, and structured garments.',
       imageUrl: '/src/assets/images/service_dry_cleaning_1796617071468.jpg',
@@ -283,59 +286,307 @@ export async function seedCatalogAndFinance() {
       estimatedHours: 36,
       termsAr: 'تخضع القطع الحساسة لتوثيق فحص الجودة قبل التسليم.',
       sortOrder: 3,
+      isActive: true,
     },
     {
-      code: 'CARPET_CARE',
-      nameAr: 'تنظيف السجاد والمفروشات',
-      nameEn: 'Carpet & Rug Restoration',
-      descriptionAr: 'تنظيف عميق وتعقيم للسجاد والبطانيات والستائر مع تجفيف محكم خالٍ من الروائح.',
-      descriptionEn: 'Deep extraction wash and sanitization for woven rugs, blankets, and curtains.',
-      imageUrl: '/src/assets/images/service_carpet_care_1796617071935.jpg',
-      pricingMethod: 'per_sqm',
-      basePriceIqd: 4500,
-      estimatedHours: 72,
-      termsAr: 'التسعير بالمتر المربع للسجاد وبالقطعة للبطانيات واللحف.',
-      sortOrder: 4,
-    },
-    {
-      code: 'EXPRESS_PICKUP',
-      nameAr: 'الاستلام والتوصيل داخل دار السلام',
-      nameEn: 'Complex Doorstep Pickup & Delivery',
-      descriptionAr: 'خدمة استلام وتسليم مباشرة من باب شقتك في جميع أبنية مجمع دار السلام الـ36.',
-      descriptionEn: 'Door-to-door pickup and delivery across all 36 buildings in Dar Al-Salam Complex.',
-      imageUrl: '/src/assets/images/dar_alsalam_complex_1796617072687.jpg',
-      pricingMethod: 'flat',
+      code: 'UNDERWEAR_CARE',
+      nameAr: 'غسل الملابس الداخلية',
+      nameEn: 'Underwear & Delicates Wash',
+      descriptionAr: 'غسيل منفصل ومعقم للملابس الداخلية والقطع الحساسة بدرجات حرارة مناسبة ومنظفات طبية لطيفة.',
+      descriptionEn: 'Dedicated hygienic separate wash for underwear and delicates with skin-safe detergents.',
+      imageUrl: '/src/assets/images/hero_ghayma_atelier_1796617071610.jpg',
+      pricingMethod: 'per_piece',
       basePriceIqd: 2000,
       estimatedHours: 24,
-      termsAr: 'مجاني للطلبات التي تتجاوز 25,000 د.ع داخل المجمع.',
+      termsAr: 'تُغسل وتُعقم في دورات مستقلة تماماً لضمان أعلى معايير النظافة والخصوصية.',
+      sortOrder: 4,
+      isActive: true,
+    },
+    {
+      code: 'SHOES_UV_SANITIZE',
+      nameAr: 'تنظيف وغسل الأحذية والتعقيم بالأشعة',
+      nameEn: 'Shoe Cleaning & UV Sanitization',
+      descriptionAr: 'تنظيف وغسل احترافي للأحذية الرياضية والجلدية والقماشية مع تجفيف متوازن وتعقيم بالأشعة فوق البنفسجية.',
+      descriptionEn: 'Deep cleaning for sneakers, leather, and fabric shoes with balanced drying and UV sanitization.',
+      imageUrl: '/src/assets/images/service_dry_cleaning_1796617071468.jpg',
+      pricingMethod: 'per_piece',
+      basePriceIqd: 7000,
+      estimatedHours: 48,
+      termsAr: 'يشمل إزالة الروائح والتعقيم بالأشعة فوق البنفسجية للحفاظ على خامة الحذاء.',
       sortOrder: 5,
+      isActive: true,
+    },
+    {
+      code: 'BEDDING_CARE',
+      nameAr: 'غسل المفروشات',
+      nameEn: 'Bedding & Linens Wash',
+      descriptionAr: 'غسيل وتعقيم البطانيات واللحف والشراشف والستائر المنزلية بأحواض مخصصة (لا يوجد غسل للسجاد).',
+      descriptionEn: 'Deep wash and sanitization for blankets, duvets, sheets, and curtains (no carpet washing).',
+      imageUrl: '/src/assets/images/service_carpet_care_1796617071935.jpg',
+      pricingMethod: 'per_piece',
+      basePriceIqd: 6000,
+      estimatedHours: 48,
+      termsAr: 'لا يوجد غسل للسجاد؛ الخدمة مخصصة للمفروشات والبطانيات واللحف والستائر فقط.',
+      sortOrder: 6,
+      isActive: true,
     },
   ];
 
-  for (const svc of initialServices) {
+  // One-time non-destructive migration for pre-existing deployments so the 6-service structure
+  // (and removal of carpets) applies cleanly once without overwriting future Admin edits.
+  const [migratedFlag] = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.key, 'catalog_v2_no_carpets_migrated'))
+    .limit(1);
+
+  if (!migratedFlag) {
+    const existingServices = await db.select().from(services);
+    const byCode = new Map(existingServices.map((s) => [s.code, s]));
+
+    // Rename legacy CARPET_CARE -> BEDDING_CARE BEFORE inserting new services, preserving FK ID cleanly
+    const legacyCarpet = byCode.get('CARPET_CARE');
+    const existingBedding = byCode.get('BEDDING_CARE');
+    if (legacyCarpet && !existingBedding) {
+      const targetBedding = catalogServices.find((s) => s.code === 'BEDDING_CARE')!;
+      await db
+        .update(services)
+        .set({
+          code: 'BEDDING_CARE',
+          nameAr: targetBedding.nameAr,
+          nameEn: targetBedding.nameEn,
+          descriptionAr: targetBedding.descriptionAr,
+          descriptionEn: targetBedding.descriptionEn,
+          pricingMethod: 'per_piece',
+          basePriceIqd: targetBedding.basePriceIqd,
+          estimatedHours: targetBedding.estimatedHours,
+          termsAr: targetBedding.termsAr,
+          sortOrder: targetBedding.sortOrder,
+          isActive: true,
+          updatedAt: new Date(),
+        })
+        .where(eq(services.id, legacyCarpet.id));
+    }
+  }
+
+  for (const svc of catalogServices) {
     await db
       .insert(services)
       .values(svc)
       .onConflictDoNothing({ target: services.code });
   }
 
-  const [{ value: itemCount }] = await db.select({ value: count() }).from(serviceItems);
-  if (Number(itemCount) === 0) {
-    const dbServices = await db.select().from(services);
-    const svcIdByCode = new Map(dbServices.map((s) => [s.code, s.id]));
+  if (!migratedFlag) {
+    const existingServices = await db.select().from(services);
+    const byCode = new Map(existingServices.map((s) => [s.code, s]));
+    const legacyCarpet = byCode.get('CARPET_CARE');
+    const currentBedding = byCode.get('BEDDING_CARE');
 
-    await db.insert(serviceItems).values([
-      { serviceId: svcIdByCode.get('WASH_FOLD')!, nameAr: 'قميص / بلوزة', nameEn: 'Shirt / Blouse', unitLabelAr: 'قطعة', priceIqd: 2500, costIqd: 700 },
-      { serviceId: svcIdByCode.get('WASH_FOLD')!, nameAr: 'بنطال / جينز', nameEn: 'Trousers / Jeans', unitLabelAr: 'قطعة', priceIqd: 3000, costIqd: 900 },
-      { serviceId: svcIdByCode.get('WASH_FOLD')!, nameAr: 'غسيل عائلي بالكيلو', nameEn: 'Family Laundry (kg)', unitLabelAr: 'كغم', priceIqd: 4000, costIqd: 1200 },
-      { serviceId: svcIdByCode.get('STEAM_PRESS')!, nameAr: 'كوي قميص / بنطال', nameEn: 'Steam Press Shirt/Trouser', unitLabelAr: 'قطعة', priceIqd: 1500, costIqd: 400 },
-      { serviceId: svcIdByCode.get('STEAM_PRESS')!, nameAr: 'كوي دشداشة / عباءة', nameEn: 'Steam Press Thobe/Abaya', unitLabelAr: 'قطعة', priceIqd: 2500, costIqd: 600 },
-      { serviceId: svcIdByCode.get('DRY_CLEAN')!, nameAr: 'بدلة رجالية كاملة', nameEn: 'Two-Piece Suit', unitLabelAr: 'طقم', priceIqd: 12000, costIqd: 3500 },
-      { serviceId: svcIdByCode.get('DRY_CLEAN')!, nameAr: 'فستان سهرة / حرير', nameEn: 'Silk / Evening Dress', unitLabelAr: 'قطعة', priceIqd: 15000, costIqd: 4500 },
-      { serviceId: svcIdByCode.get('DRY_CLEAN')!, nameAr: 'معطف شتوي', nameEn: 'Winter Coat', unitLabelAr: 'قطعة', priceIqd: 10000, costIqd: 3000 },
-      { serviceId: svcIdByCode.get('CARPET_CARE')!, nameAr: 'تنظيف سجاد فاخر (م²)', nameEn: 'Woven Rug (sqm)', unitLabelAr: 'م²', priceIqd: 4500, costIqd: 1500 },
-      { serviceId: svcIdByCode.get('CARPET_CARE')!, nameAr: 'بطانية / لحاف مزدوج', nameEn: 'Double Blanket / Duvet', unitLabelAr: 'قطعة', priceIqd: 9000, costIqd: 2800 },
-    ]);
+    if (legacyCarpet && currentBedding) {
+      await db
+        .update(serviceItems)
+        .set({ serviceId: currentBedding.id })
+        .where(eq(serviceItems.serviceId, legacyCarpet.id));
+      await db
+        .update(services)
+        .set({ isActive: false, sortOrder: 98, updatedAt: new Date() })
+        .where(eq(services.id, legacyCarpet.id));
+    }
+
+    // Deactivate legacy EXPRESS_PICKUP category (delivery is handled at booking level)
+    if (byCode.has('EXPRESS_PICKUP')) {
+      await db
+        .update(services)
+        .set({ isActive: false, sortOrder: 99, updatedAt: new Date() })
+        .where(eq(services.code, 'EXPRESS_PICKUP'));
+    }
+
+    // Update the first 3 core services to match the exact Arabic/English service names
+    for (const code of ['WASH_FOLD', 'STEAM_PRESS', 'DRY_CLEAN'] as const) {
+      const target = catalogServices.find((s) => s.code === code)!;
+      await db
+        .update(services)
+        .set({
+          nameAr: target.nameAr,
+          nameEn: target.nameEn,
+          descriptionAr: target.descriptionAr,
+          descriptionEn: target.descriptionEn,
+          sortOrder: target.sortOrder,
+          isActive: true,
+          updatedAt: new Date(),
+        })
+        .where(eq(services.code, code));
+    }
+
+    // Remove or deactivate carpet product item safely
+    const { orderItems } = await import('./schema.ts');
+    const allItems = await db.select().from(serviceItems);
+    for (const it of allItems) {
+      if (it.nameAr.includes('سجاد') || it.nameEn.toLowerCase().includes('rug') || it.nameEn.toLowerCase().includes('carpet')) {
+        const [{ value: refCount }] = await db
+          .select({ value: count() })
+          .from(orderItems)
+          .where(eq(orderItems.serviceItemId, it.id));
+        if (Number(refCount) === 0) {
+          await db.delete(serviceItems).where(eq(serviceItems.id, it.id));
+        } else {
+          await db.update(serviceItems).set({ isActive: false }).where(eq(serviceItems.id, it.id));
+        }
+      }
+    }
+
+    // Ensure every one of the 6 active services has rich starter items
+    const refreshedServices = await db.select().from(services);
+    const svcIdByCode = new Map(refreshedServices.map((s) => [s.code, s.id]));
+    const refreshedItems = await db.select().from(serviceItems);
+
+    const extraStarterItems: Array<{
+      code: string;
+      nameAr: string;
+      nameEn: string;
+      descriptionAr: string;
+      descriptionEn: string;
+      unitLabelAr: string;
+      priceIqd: number;
+      costIqd: number;
+      sortOrder: number;
+    }> = [
+      {
+        code: 'UNDERWEAR_CARE',
+        nameAr: 'طقم ملابس داخلية (3 قطع)',
+        nameEn: 'Underwear Pack (3 pcs)',
+        descriptionAr: 'غسل وتعقيم منفصل بدرجة حرارة آمنة ومنظفات لطيفة للبشرة.',
+        descriptionEn: 'Hygienic separate wash with skin-safe gentle detergent.',
+        unitLabelAr: 'طقم',
+        priceIqd: 2500,
+        costIqd: 700,
+        sortOrder: 1,
+      },
+      {
+        code: 'UNDERWEAR_CARE',
+        nameAr: 'ملابس داخلية قطنية / حرارية',
+        nameEn: 'Cotton / Thermal Underwear',
+        descriptionAr: 'تنظيف لطيف مع تجفيف صحي يحافظ على نعومة القطن.',
+        descriptionEn: 'Gentle wash and hygienic drying to preserve cotton softness.',
+        unitLabelAr: 'قطعة',
+        priceIqd: 1500,
+        costIqd: 450,
+        sortOrder: 2,
+      },
+      {
+        code: 'SHOES_UV_SANITIZE',
+        nameAr: 'حذاء رياضي (سنيكرز) + تعقيم UV',
+        nameEn: 'Sneakers Wash & UV Sanitization',
+        descriptionAr: 'تنظيف النعل والجزء العلوي بالفرشاة الناعمة مع تجفيف وتعقيم بالأشعة فوق البنفسجية.',
+        descriptionEn: 'Deep upper & sole cleaning plus UV-C odor & bacteria sanitization.',
+        unitLabelAr: 'زوج',
+        priceIqd: 7000,
+        costIqd: 2000,
+        sortOrder: 1,
+      },
+      {
+        code: 'SHOES_UV_SANITIZE',
+        nameAr: 'حذاء جلد رسمي / كاجوال + تعقيم UV',
+        nameEn: 'Leather / Dress Shoes & UV Sanitization',
+        descriptionAr: 'تنظيف مخصص للجلد وترطيب خارجي مع تعقيم داخلي بالأشعة فوق البنفسجية.',
+        descriptionEn: 'Leather conditioning clean with interior UV sanitization.',
+        unitLabelAr: 'زوج',
+        priceIqd: 9000,
+        costIqd: 2600,
+        sortOrder: 2,
+      },
+      {
+        code: 'BEDDING_CARE',
+        nameAr: 'طقم شراشف ووجوه مخدات',
+        nameEn: 'Bed Sheets & Pillowcases Set',
+        descriptionAr: 'غسيل وتعقيم وكوي بالبخار للشراشف ووجوه المخدات (لا يشمل السجاد).',
+        descriptionEn: 'Wash, sanitize, and steam finish for bed linens (no carpets).',
+        unitLabelAr: 'طقم',
+        priceIqd: 6000,
+        costIqd: 1800,
+        sortOrder: 2,
+      },
+      {
+        code: 'BEDDING_CARE',
+        nameAr: 'ستائر منزلية (بالقطعة)',
+        nameEn: 'Home Curtains (per panel)',
+        descriptionAr: 'تنظيف لطيف يحافظ على انسيابية القماش ولون الستائر.',
+        descriptionEn: 'Gentle extraction cleaning preserving curtain fabric drape and color.',
+        unitLabelAr: 'قطعة',
+        priceIqd: 7500,
+        costIqd: 2200,
+        sortOrder: 3,
+      },
+    ];
+
+    const toInsert = extraStarterItems
+      .filter((item) => {
+        const sid = svcIdByCode.get(item.code);
+        if (!sid) return false;
+        const alreadyExists = refreshedItems.some(
+          (existing) => existing.serviceId === sid && existing.nameAr === item.nameAr,
+        );
+        return !alreadyExists;
+      })
+      .map((item) => ({
+        serviceId: svcIdByCode.get(item.code)!,
+        nameAr: item.nameAr,
+        nameEn: item.nameEn,
+        descriptionAr: item.descriptionAr,
+        descriptionEn: item.descriptionEn,
+        unitLabelAr: item.unitLabelAr,
+        priceIqd: item.priceIqd,
+        costIqd: item.costIqd,
+        sortOrder: item.sortOrder,
+      }));
+
+    if (toInsert.length > 0) {
+      await db.insert(serviceItems).values(toInsert);
+    }
+
+    // Backfill starter items if DB was totally empty
+    const [{ value: totalItemCount }] = await db.select({ value: count() }).from(serviceItems);
+    if (Number(totalItemCount) <= toInsert.length) {
+      const coreDefaults = [
+        { code: 'WASH_FOLD', nameAr: 'قميص / بلوزة', nameEn: 'Shirt / Blouse', descriptionAr: 'غسيل وكوي بالبخار مع فحص الياقة والأزرار.', descriptionEn: 'Washed, steam-pressed, and checked.', unitLabelAr: 'قطعة', priceIqd: 2500, costIqd: 700, sortOrder: 1 },
+        { code: 'WASH_FOLD', nameAr: 'بنطال / جينز', nameEn: 'Trousers / Jeans', descriptionAr: 'غسيل محافظ على اللون مع كوي مرتب.', descriptionEn: 'Color-safe wash and crisp press.', unitLabelAr: 'قطعة', priceIqd: 3000, costIqd: 900, sortOrder: 2 },
+        { code: 'WASH_FOLD', nameAr: 'غسيل عائلي بالكيلو', nameEn: 'Family Laundry (kg)', descriptionAr: 'غسيل وكوي/طي للملابس اليومية بالكيلو.', descriptionEn: 'Everyday laundry sorted and weighed per kg.', unitLabelAr: 'كغم', priceIqd: 4000, costIqd: 1200, sortOrder: 3 },
+        { code: 'STEAM_PRESS', nameAr: 'كوي قميص / بنطال', nameEn: 'Steam Press Shirt/Trouser', descriptionAr: 'كوي بالبخار فقط دون غسيل لإزالة التجاعيد.', descriptionEn: 'Steam-only crease removal.', unitLabelAr: 'قطعة', priceIqd: 1500, costIqd: 400, sortOrder: 1 },
+        { code: 'STEAM_PRESS', nameAr: 'كوي دشداشة / عباءة', nameEn: 'Steam Press Thobe/Abaya', descriptionAr: 'كوي بالبخار الدقيق يحافظ على نعومة النسيج.', descriptionEn: 'Delicate steam finish for thobes & abayas.', unitLabelAr: 'قطعة', priceIqd: 2500, costIqd: 600, sortOrder: 2 },
+        { code: 'DRY_CLEAN', nameAr: 'بدلة رجالية كاملة', nameEn: 'Two-Piece Suit', descriptionAr: 'تنظيف جاف يحفظ قوام السترة والبنطال.', descriptionEn: 'Solvent dry cleaning preserving suit structure.', unitLabelAr: 'طقم', priceIqd: 12000, costIqd: 3500, sortOrder: 1 },
+        { code: 'DRY_CLEAN', nameAr: 'فستان سهرة / حرير', nameEn: 'Silk / Evening Dress', descriptionAr: 'عناية فائقة بالتطريز والأقمشة الحريرية.', descriptionEn: 'Special delicate solvent care.', unitLabelAr: 'قطعة', priceIqd: 15000, costIqd: 4500, sortOrder: 2 },
+        { code: 'DRY_CLEAN', nameAr: 'معطف شتوي', nameEn: 'Winter Coat', descriptionAr: 'تنظيف جاف للصوف والمعاطف الثقيلة.', descriptionEn: 'Dry clean for winter coats and wool.', unitLabelAr: 'قطعة', priceIqd: 10000, costIqd: 3000, sortOrder: 3 },
+        { code: 'BEDDING_CARE', nameAr: 'بطانية / لحاف مزدوج', nameEn: 'Double Blanket / Duvet', descriptionAr: 'غسيل عميق وتجفيف محكم وتعطير.', descriptionEn: 'Deep wash and fresh-scent tumble dry.', unitLabelAr: 'قطعة', priceIqd: 9000, costIqd: 2800, sortOrder: 1 },
+      ];
+      const existingNow = await db.select().from(serviceItems);
+      const coreToInsert = coreDefaults
+        .filter((d) => {
+          const sid = svcIdByCode.get(d.code);
+          return sid && !existingNow.some((e) => e.serviceId === sid && e.nameAr === d.nameAr);
+        })
+        .map((d) => ({
+          serviceId: svcIdByCode.get(d.code)!,
+          nameAr: d.nameAr,
+          nameEn: d.nameEn,
+          descriptionAr: d.descriptionAr,
+          descriptionEn: d.descriptionEn,
+          unitLabelAr: d.unitLabelAr,
+          priceIqd: d.priceIqd,
+          costIqd: d.costIqd,
+          sortOrder: d.sortOrder,
+        }));
+      if (coreToInsert.length > 0) {
+        await db.insert(serviceItems).values(coreToInsert);
+      }
+    }
+
+    await db
+      .insert(appSettings)
+      .values({
+        key: 'catalog_v2_no_carpets_migrated',
+        value: { migratedAt: new Date().toISOString(), servicesCount: 6 },
+      })
+      .onConflictDoNothing({ target: appSettings.key });
   }
 
   const [{ value: ruleCount }] = await db.select({ value: count() }).from(pricingRules);
@@ -401,6 +652,23 @@ export async function seedCatalogAndFinance() {
       value: DEFAULT_SITE_CONFIG,
     })
     .onConflictDoNothing({ target: appSettings.key });
+
+  await db
+    .insert(whatsappSettings)
+    .values({
+      settingKey: 'default',
+      autoSendOnReady: true,
+      autoSendEvents: {
+        order_ready: true,
+        order_created: false,
+        clothes_received: false,
+        order_delivered: false,
+      },
+      selectedTemplateKey: 'order_ready',
+      mediaRetentionHours: 48,
+      autoDeleteMediaEnabled: true,
+    })
+    .onConflictDoNothing({ target: whatsappSettings.settingKey });
 }
 
 export async function runFullSeed() {

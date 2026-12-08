@@ -8,7 +8,7 @@ import { useI18n } from '../../lib/i18n.tsx';
 
 export const LoginPage: React.FC = () => {
   const { t } = useI18n();
-  const { actor, isStaff, loading, error: contextError, loginWithOfficialCredentials } = useAuth();
+  const { actor, isStaff, loading, error: contextError, loginWithOfficialCredentials, refreshProfile } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -55,10 +55,35 @@ export const LoginPage: React.FC = () => {
     setBusy(true);
     try {
       await signInWithPopup(auth, googleAuthProvider);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : t('تعذر تسجيل الدخول عبر Google', 'Google Sign-In failed'),
-      );
+      await refreshProfile();
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/popup-blocked') {
+        setAuthError(
+          t(
+            'المتصفح منع فتح نافذة تسجيل الدخول المنبثقة (Popup). يرجى السماح بالنوافذ المنبثقة أو فتح الموقع في تبويب مستقل ثم المحاولة مجدداً.',
+            'Browser blocked the sign-in popup. Please allow popups or open the app in a standalone tab.',
+          ),
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          t(
+            `النطاق الحالي (${window.location.hostname}) غير مضاف ضمن النطاقات المصرح بها (Authorized Domains) في Firebase Authentication.`,
+            `Current domain (${window.location.hostname}) is not authorized in Firebase Authentication settings.`,
+          ),
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError(
+          t('تم إغلاق نافذة تسجيل الدخول قبل إتمام المصادقة.', 'Sign-in popup was closed before completing authentication.'),
+        );
+      } else {
+        setAuthError(
+          err instanceof Error ? err.message : t('تعذر تسجيل الدخول عبر Google', 'Google Sign-In failed'),
+        );
+      }
     } finally {
       setBusy(false);
     }

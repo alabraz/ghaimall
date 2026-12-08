@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   MessageCircle,
+  Radio,
   ShieldCheck,
   Sparkles,
   Truck,
@@ -74,6 +75,15 @@ export const AdminLayout: React.FC = () => {
       label: t('المالية والمحاسبة', 'Finance & Ledger'),
       icon: Wallet,
       visible: hasPermission(roles, 'finance.read') || hasPermission(roles, 'finance.collect'),
+    },
+    {
+      to: '/admin/comm-media',
+      label: t('التواصل والوسائط', 'Communication & Media'),
+      icon: Radio,
+      visible:
+        hasPermission(roles, 'media.read') ||
+        hasPermission(roles, 'whatsapp.read') ||
+        hasPermission(roles, 'notifications.read'),
     },
     {
       to: '/admin/whatsapp',

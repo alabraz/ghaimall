@@ -17,6 +17,7 @@ export const AuthImage: React.FC<AuthImageProps> = ({
 }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [error, setError] = useState(false);
+  const [autoDeleted, setAutoDeleted] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -26,12 +27,17 @@ export const AuthImage: React.FC<AuthImageProps> = ({
     async function load() {
       setLoading(true);
       setError(false);
+      setAutoDeleted(false);
       try {
         const token = await getActiveBearerToken();
         if (!token) throw new Error('UNAUTHENTICATED');
         const res = await fetch(`/api/admin/orders/photos/${encodeURIComponent(photoId)}/file`, {
           headers: { Authorization: `Bearer ${token}` },
         });
+        if (res.status === 410) {
+          if (active) setAutoDeleted(true);
+          return;
+        }
         if (!res.ok) throw new Error('IMAGE_FETCH_FAILED');
         const blob = await res.blob();
         objectUrl = URL.createObjectURL(blob);
@@ -55,6 +61,15 @@ export const AuthImage: React.FC<AuthImageProps> = ({
     return (
       <div className={`flex items-center justify-center bg-slate-100 text-slate-400 ${className}`}>
         <Loader2 className="h-5 w-5 animate-spin" />
+      </div>
+    );
+  }
+
+  if (autoDeleted) {
+    return (
+      <div className={`flex flex-col items-center justify-center gap-1 bg-slate-100 px-2 text-center text-slate-500 ${className}`}>
+        <ImageOff className="h-5 w-5" />
+        <span className="text-[11px] font-medium">حُذفت تلقائياً بعد التسليم (48 ساعة)</span>
       </div>
     );
   }

@@ -16,6 +16,7 @@ import {
 import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
 import { canAccessDeliveryTask, hasPermission } from '../../../src/utils/domainRules.ts';
+import { handleOrderStatusTransitionSideEffects } from '../orders/orderLifecycle.service.ts';
 
 export const deliveryAdminRouter = Router();
 
@@ -243,10 +244,20 @@ deliveryAdminRouter.patch('/:taskId', async (req: AuthRequest, res) => {
       }
     }
 
-    return taskRow;
+    return { taskRow, deliveredOrderSnapshot: task.taskType === 'delivery' && parsed.data.status === 'Completed' ? ord : null };
   });
 
-  return res.json({ task: updated });
+  if (updated.deliveredOrderSnapshot) {
+    await handleOrderStatusTransitionSideEffects({
+      order: updated.deliveredOrderSnapshot,
+      previousStatus: updated.deliveredOrderSnapshot.status,
+      nextStatus: 'Delivered',
+      actorProfileId: actor.profileId,
+      actorName: actor.fullName,
+    });
+  }
+
+  return res.json({ task: updated.taskRow });
 });
 
 deliveryAdminRouter.post('/:taskId/handover-ghayma', async (req: AuthRequest, res) => {

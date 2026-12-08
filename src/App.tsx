@@ -29,6 +29,7 @@ import { AdminCustomersPage } from './features/admin/AdminCustomersPage.tsx';
 import { AdminServicesPage } from './features/admin/AdminServicesPage.tsx';
 import { AdminFinancePage } from './features/admin/AdminFinancePage.tsx';
 import { AdminWhatsAppSettingsPage } from './features/admin/AdminWhatsAppSettingsPage.tsx';
+import { AdminCommunicationMediaPage } from './features/admin/AdminCommunicationMediaPage.tsx';
 import { AdminUsersPage } from './features/admin/AdminUsersPage.tsx';
 
 const queryClient = new QueryClient({
@@ -83,6 +84,8 @@ export default function App() {
                   <Route path="/contact" element={<PublicLayout><ContactPage /></PublicLayout>} />
                   <Route path="/track" element={<PublicLayout><TrackOrderPage /></PublicLayout>} />
                   <Route path="/track/:orderNumber" element={<PublicLayout><TrackOrderPage /></PublicLayout>} />
+                  <Route path="/track-order" element={<PublicLayout><TrackOrderPage /></PublicLayout>} />
+                  <Route path="/track-order/:orderNumber" element={<PublicLayout><TrackOrderPage /></PublicLayout>} />
                   <Route path="/book" element={<PublicLayout><BookingPage /></PublicLayout>} />
                   <Route path="/login" element={<PublicLayout><LoginPage /></PublicLayout>} />
                   <Route
@@ -112,6 +115,7 @@ export default function App() {
                     <Route path="customers" element={<AdminCustomersPage />} />
                     <Route path="services" element={<AdminServicesPage />} />
                     <Route path="finance" element={<AdminFinancePage />} />
+                    <Route path="comm-media" element={<AdminCommunicationMediaPage />} />
                     <Route path="whatsapp" element={<AdminWhatsAppSettingsPage />} />
                     <Route path="users" element={<AdminUsersPage />} />
                   </Route>

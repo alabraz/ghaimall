@@ -5,6 +5,7 @@ import { writeAuditLog } from '../../utils/audit.ts';
 import { getWhatsAppConfig } from './whatsapp.config.ts';
 import { renderWhatsAppTemplatePreview, WHATSAPP_TEMPLATES } from './whatsapp.templates.ts';
 import {
+  getOrCreateWhatsAppSettings,
   listRecentWhatsAppMessages,
   processWhatsAppWebhook,
   sendWhatsAppMessage,
@@ -56,12 +57,14 @@ whatsappRouter.get(
   requirePermission('whatsapp.read'),
   async (_req, res) => {
     const cfg = getWhatsAppConfig();
+    const settings = await getOrCreateWhatsAppSettings();
     res.json({
       isConfigured: cfg.isConfigured,
-      statusLabel: cfg.isConfigured ? 'Configured' : 'Not Configured',
+      statusLabel: cfg.isConfigured ? 'Configured' : 'WhatsApp API: Not Configured',
       missingFields: cfg.missingFields,
       graphApiVersion: cfg.graphApiVersion,
       templates: WHATSAPP_TEMPLATES,
+      settings,
     });
   },
 );
@@ -70,8 +73,24 @@ whatsappRouter.get(
   '/messages',
   requireAuth,
   requirePermission('whatsapp.read'),
-  async (_req, res) => {
-    const messages = await listRecentWhatsAppMessages(100);
+  async (req, res) => {
+    const orderId = typeof req.query.orderId === 'string' && z.string().uuid().safeParse(req.query.orderId).success
+      ? req.query.orderId
+      : undefined;
+    const customerId = typeof req.query.customerId === 'string' && z.string().uuid().safeParse(req.query.customerId).success
+      ? req.query.customerId
+      : undefined;
+    const phoneNumber = typeof req.query.phoneNumber === 'string' && req.query.phoneNumber.trim().length >= 5
+      ? req.query.phoneNumber.trim()
+      : undefined;
+    const limitParam = Number(req.query.limit);
+    const limitCount = Number.isInteger(limitParam) && limitParam > 0 && limitParam <= 200 ? limitParam : 100;
+
+    const messages = await listRecentWhatsAppMessages(limitCount, {
+      orderId,
+      customerId,
+      phoneNumber,
+    });
     res.json({ messages });
   },
 );
@@ -81,6 +100,7 @@ const sendSchema = z.object({
   orderId: z.string().uuid().optional(),
   phoneNumber: z.string().min(7).max(25),
   messageType: z.enum(['template', 'text', 'document']),
+  channelMode: z.enum(['auto', 'whatsapp_web_qr']).optional(),
   templateKey: z
     .enum([
       'order_created',

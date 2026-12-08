@@ -38,7 +38,20 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
       .where(sql`lower(${profiles.email}) = ${normalizedEmail}`)
       .limit(1);
 
-    if (!profile || !verifyPassword(parsed.data.password, profile.passwordHash)) {
+    if (!profile) {
+      return res.status(401).json({
+        error: 'البريد الإلكتروني الرسمي أو كلمة المرور غير صحيحة',
+      });
+    }
+
+    if (!profile.passwordHash) {
+      return res.status(400).json({
+        error:
+          'هذا الحساب مرتبط بتسجيل الدخول عبر Google ولا يملك كلمة مرور محلية؛ يرجى الضغط على زر "تسجيل الدخول بحساب Google".',
+      });
+    }
+
+    if (!verifyPassword(parsed.data.password, profile.passwordHash)) {
       return res.status(401).json({
         error: 'البريد الإلكتروني الرسمي أو كلمة المرور غير صحيحة',
       });

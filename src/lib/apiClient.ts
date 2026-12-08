@@ -10,10 +10,31 @@ export class ApiError extends Error {
   }
 }
 
-let sessionBearerToken: string | null = null;
+const SESSION_TOKEN_STORAGE_KEY = 'ghaima_session_token';
+
+function readStoredSessionToken(): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+let sessionBearerToken: string | null = readStoredSessionToken();
 
 export function setSessionBearerToken(token: string | null) {
   sessionBearerToken = token;
+  try {
+    if (typeof window !== 'undefined') {
+      if (token) {
+        window.sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token);
+      } else {
+        window.sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
 }
 
 export function hasSessionBearerToken(): boolean {

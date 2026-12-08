@@ -2,7 +2,7 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { asc, desc, eq, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
 import {
@@ -31,21 +31,24 @@ import {
 import { optionalAuth, type AuthRequest } from '../../middleware/auth.ts';
 import {
   calculateLoyaltyPointsEarned,
+  canAccessOrder,
   computeOrderTotals,
   computeTurnaroundSchedule,
   DEFAULT_SITE_CONFIG,
   formatIqd,
   hasPermission,
+  mapOrderStatusToTrackingStage,
+  matchesOrderPhoneVerification,
   type SiteConfig,
 } from '../../../src/utils/domainRules.ts';
 import { sendWhatsAppMessage } from '../whatsapp/whatsapp.service.ts';
 import { postDoubleEntryJournal } from '../../utils/accounting.ts';
+import { defaultMediaStorageAdapter } from '../../utils/objectStorage.ts';
 
 export const publicRouter = Router();
 
 const SERVICE_MEDIA_DIR = path.resolve(process.cwd(), 'private_uploads', 'services_media');
 const SITE_MEDIA_DIR = path.resolve(process.cwd(), 'private_uploads', 'site_media');
-const PRIVATE_ORDER_UPLOADS_DIR = path.resolve(process.cwd(), 'private_uploads', 'orders');
 const ALLOWED_MIME_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -171,9 +174,28 @@ publicRouter.post('/notifications/read-all', optionalAuth, async (req: AuthReque
 
   await db
     .update(customerNotifications)
-    .set({ isRead: true })
+    .set({ isRead: true, readAt: new Date() })
     .where(conditions.length === 1 ? conditions[0] : or(...conditions));
   return res.json({ ok: true });
+});
+
+publicRouter.post('/notifications/:notificationId/read', optionalAuth, async (req: AuthRequest, res) => {
+  const visitorKey = typeof req.body?.visitorKey === 'string' ? req.body.visitorKey.trim() : '';
+  const conditions = [];
+  if (req.actor?.customerId) conditions.push(eq(customerNotifications.customerId, req.actor.customerId));
+  if (req.actor?.profileId) conditions.push(eq(customerNotifications.profileId, req.actor.profileId));
+  if (visitorKey) conditions.push(eq(customerNotifications.visitorKey, visitorKey));
+  if (conditions.length === 0) return res.status(401).json({ error: 'غير مصرح' });
+
+  const ownerScope = conditions.length === 1 ? conditions[0] : or(...conditions);
+  const [updated] = await db
+    .update(customerNotifications)
+    .set({ isRead: true, readAt: new Date() })
+    .where(and(eq(customerNotifications.id, req.params.notificationId), ownerScope))
+    .returning();
+
+  if (!updated) return res.status(404).json({ error: 'الإشعار غير موجود' });
+  return res.json({ ok: true, notification: updated });
 });
 
 publicRouter.get('/services/media/:filename', (req, res) => {
@@ -197,11 +219,15 @@ publicRouter.get('/services', async (_req, res) => {
       .where(eq(services.isActive, true))
       .orderBy(asc(services.sortOrder), asc(services.id));
 
-    const activeItems = await db
-      .select()
-      .from(serviceItems)
-      .where(eq(serviceItems.isActive, true))
-      .orderBy(asc(serviceItems.id));
+    const activeServiceIds = activeServices.map((s) => s.id);
+    const activeItems =
+      activeServiceIds.length > 0
+        ? await db
+            .select()
+            .from(serviceItems)
+            .where(and(eq(serviceItems.isActive, true), inArray(serviceItems.serviceId, activeServiceIds)))
+            .orderBy(asc(serviceItems.sortOrder), asc(serviceItems.id))
+        : [];
 
     const rules = await db
       .select()
@@ -515,15 +541,9 @@ publicRouter.post('/bookings', optionalAuth, async (req: AuthRequest, res) => {
         });
       }
 
-      // Save customer-uploaded garment photos securely under private_uploads/orders/<orderId>/
+      // Save customer-uploaded garment photos via S3 Object Storage adapter (with local fallback)
       let uploadedPhotosCount = 0;
       if (input.photos && input.photos.length > 0) {
-        const resolvedOrderDir = path.resolve(PRIVATE_ORDER_UPLOADS_DIR, createdOrder.id);
-        if (!resolvedOrderDir.startsWith(PRIVATE_ORDER_UPLOADS_DIR + path.sep)) {
-          throw new Error('UNSAFE_UPLOAD_DIR');
-        }
-        fs.mkdirSync(resolvedOrderDir, { recursive: true });
-
         for (const photoInput of input.photos) {
           const cleanBase64 = photoInput.base64Data.replace(/^data:image\/\w+;base64,/, '');
           const buffer = Buffer.from(cleanBase64, 'base64');
@@ -532,21 +552,26 @@ publicRouter.post('/bookings', optionalAuth, async (req: AuthRequest, res) => {
           }
           const ext = ALLOWED_MIME_EXT[photoInput.mimeType];
           const fileUuid = crypto.randomUUID();
-          const relativeStoragePath = path.join(createdOrder.id, `${fileUuid}.${ext}`);
-          const targetFile = path.resolve(resolvedOrderDir, `${fileUuid}.${ext}`);
-          if (!targetFile.startsWith(resolvedOrderDir + path.sep)) {
-            throw new Error('UNSAFE_UPLOAD_PATH');
-          }
-          fs.writeFileSync(targetFile, buffer);
+          const objectKey = `orders/${createdOrder.id}/${fileUuid}.${ext}`;
+          const stored = await defaultMediaStorageAdapter.putObject({
+            objectKey,
+            buffer,
+            mimeType: photoInput.mimeType,
+          });
 
           await tx.insert(orderPhotos).values({
             orderId: createdOrder.id,
             stage: 'Customer Booking',
-            storagePath: relativeStoragePath,
+            storagePath: `${createdOrder.id}/${fileUuid}.${ext}`,
+            storageProvider: stored.provider,
+            bucketName: stored.bucketName,
+            objectKey: stored.objectKey,
+            sha256Hash: stored.sha256Hash,
             mimeType: photoInput.mimeType,
             sizeBytes: buffer.byteLength,
             damageNotes: photoInput.damageNotes?.trim() || 'صورة قطعة مرفقة من العميل عند الحجز',
             isCustomerVisible: true,
+            deletionStatus: 'active',
             uploadedByProfileId: req.actor?.profileId ?? null,
             uploadedByName: effectiveFullName,
           });
@@ -607,6 +632,7 @@ publicRouter.post('/bookings', optionalAuth, async (req: AuthRequest, res) => {
           bodyAr: 'لم يُستلم من المندوب بعد — جاري إرسال مندوب إلى شقتكم، يرجى تواجد أحد في الشقة، سيصل إليكم قريباً.',
           bodyEn: 'Your order is scheduled. A courier is being dispatched to your apartment shortly.',
           channel: 'in_app',
+          actionUrl: `/track-order/${orderNumber}?token=${qrToken}`,
         });
       }
 
@@ -691,7 +717,7 @@ publicRouter.post('/bookings', optionalAuth, async (req: AuthRequest, res) => {
   }
 });
 
-publicRouter.get('/orders/track/:identifier', async (req, res) => {
+publicRouter.get('/orders/track/:identifier', optionalAuth, async (req: AuthRequest, res) => {
   const identifier = req.params.identifier.trim();
   if (!identifier || identifier.length > 64) {
     return res.status(400).json({ error: 'رقم الطلب غير صالح' });
@@ -703,12 +729,48 @@ publicRouter.get('/orders/track/:identifier', async (req, res) => {
       .from(orders)
       .where(eq(orders.orderNumber, identifier.toUpperCase()));
 
-    const found =
-      byOrderNum[0] ||
-      (await db.select().from(orders).where(eq(orders.qrToken, identifier)))[0];
+    const byQrToken =
+      byOrderNum.length > 0
+        ? []
+        : await db.select().from(orders).where(eq(orders.qrToken, identifier));
+
+    const found = byOrderNum[0] || byQrToken[0];
 
     if (!found) {
       return res.status(404).json({ error: 'لم يتم العثور على طلب بهذا الرقم' });
+    }
+
+    const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const submittedPhone =
+      typeof req.query.phone === 'string'
+        ? req.query.phone.trim()
+        : typeof req.query.phoneLast4 === 'string'
+          ? req.query.phoneLast4.trim()
+          : '';
+
+    const isQrMatch = byQrToken.length > 0 || (queryToken.length > 0 && queryToken === found.qrToken);
+    const isActorAuthorized = req.actor ? canAccessOrder(req.actor, found) : false;
+
+    const [cust] = await db.select().from(customers).where(eq(customers.id, found.customerId));
+    const isPhoneMatch = submittedPhone
+      ? matchesOrderPhoneVerification(cust?.primaryPhone, submittedPhone)
+      : false;
+
+    if (submittedPhone && !isPhoneMatch && !isQrMatch && !isActorAuthorized) {
+      return res.status(403).json({ error: 'رقم الهاتف المدخل لا يطابق رقم العميل المرتبط بهذا الطلب' });
+    }
+
+    const trackingStage = mapOrderStatusToTrackingStage(found.status);
+
+    // Security Gate: Never disclose PII or financial details by orderNumber alone without auth, QR token, or verified phone
+    if (!isQrMatch && !isActorAuthorized && !isPhoneMatch) {
+      return res.json({
+        verificationRequired: true,
+        orderNumber: found.orderNumber,
+        status: found.status,
+        trackingStage,
+        updatedAt: found.updatedAt,
+      });
     }
 
     const items = await db
@@ -752,13 +814,16 @@ publicRouter.get('/orders/track/:identifier', async (req, res) => {
     }
 
     return res.json({
+      verificationRequired: false,
       orderNumber: found.orderNumber,
       status: found.status,
+      trackingStage,
       paymentStatus: found.paymentStatus,
       serviceMode: found.serviceMode,
       urgencyTier: found.urgencyTier,
       urgencyFeeIqd: found.urgencyFeeIqd,
       expectedReadyAt: found.expectedReadyAt,
+      pickupScheduledAt: found.pickupScheduledAt,
       pickupCourierStatus: found.pickupCourierStatus,
       pickupConfirmedByName: found.pickupConfirmedByName || assignedCourierName,
       pickupConfirmedAt: found.pickupConfirmedAt,
@@ -767,6 +832,7 @@ publicRouter.get('/orders/track/:identifier', async (req, res) => {
       remainingIqd: found.remainingIqd,
       locationLabel,
       createdAt: found.createdAt,
+      updatedAt: found.updatedAt,
       items,
       history,
     });

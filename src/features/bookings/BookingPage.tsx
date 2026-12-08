@@ -55,6 +55,8 @@ interface ServiceItemRow {
   serviceId: number;
   nameAr: string;
   nameEn: string;
+  descriptionAr?: string | null;
+  descriptionEn?: string | null;
   unitLabelAr: string;
   imageUrl: string | null;
   priceIqd: number;
@@ -766,6 +768,11 @@ export const BookingPage: React.FC = () => {
                         <p className="text-sm font-bold text-slate-900">
                           {locale === 'ar' ? item.nameAr : item.nameEn}
                         </p>
+                        {(locale === 'ar' ? item.descriptionAr : item.descriptionEn) && (
+                          <p className="mt-0.5 text-xs text-slate-600">
+                            {locale === 'ar' ? item.descriptionAr : item.descriptionEn}
+                          </p>
+                        )}
                         {parentSvc && (
                           <p className="text-[11px] text-slate-500">
                             {locale === 'ar' ? parentSvc.nameAr : parentSvc.nameEn}

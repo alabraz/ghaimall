@@ -201,6 +201,10 @@ export const ROLE_PERMISSION_DEFAULTS: Record<RoleCode, string[]> = {
     'finance.expense',
     'whatsapp.read',
     'whatsapp.send',
+    'whatsapp.manage',
+    'media.read',
+    'media.manage',
+    'notifications.read',
     'reports.read',
     'audit.read',
   ],
@@ -216,11 +220,15 @@ export const ROLE_PERMISSION_DEFAULTS: Record<RoleCode, string[]> = {
     'orders.transition',
     'photos.read',
     'photos.write',
+    'media.read',
+    'media.manage',
     'delivery.read',
     'delivery.assign',
     'finance.read',
     'whatsapp.read',
     'whatsapp.send',
+    'whatsapp.manage',
+    'notifications.read',
     'reports.read',
   ],
   RECEPTION: [
@@ -233,10 +241,13 @@ export const ROLE_PERMISSION_DEFAULTS: Record<RoleCode, string[]> = {
     'orders.transition',
     'photos.read',
     'photos.write',
+    'media.read',
     'delivery.read',
     'finance.collect',
     'finance.invoice',
+    'whatsapp.read',
     'whatsapp.send',
+    'notifications.read',
   ],
   SALES: [
     'buildings.read',
@@ -255,6 +266,7 @@ export const ROLE_PERMISSION_DEFAULTS: Record<RoleCode, string[]> = {
     'orders.transition_ops',
     'photos.read',
     'photos.write',
+    'media.read',
   ],
   DELIVERY: [
     'delivery.read_own',
@@ -282,6 +294,7 @@ export const ROLE_PERMISSION_DEFAULTS: Record<RoleCode, string[]> = {
     'photos.read_own',
     'finance.read_own',
     'loyalty.read_own',
+    'notifications.read_own',
   ],
 };
 
@@ -592,3 +605,141 @@ export function buildResidentCredentialsWhatsAppMessage(params: {
   ];
   return lines.join('\n');
 }
+
+// ============================================================================
+// MEDIA RETENTION, TRACKING STAGE MAPPING & MESSAGING PURE RULES
+// ============================================================================
+
+export const DEFAULT_MEDIA_RETENTION_HOURS = 48;
+
+export function computeMediaDeleteScheduledAt(
+  deliveredAt: Date | string,
+  retentionHours: number = DEFAULT_MEDIA_RETENTION_HOURS,
+): Date {
+  const safeHours = Number.isFinite(retentionHours) && retentionHours >= 1 ? Math.round(retentionHours) : DEFAULT_MEDIA_RETENTION_HOURS;
+  const base = typeof deliveredAt === 'string' ? new Date(deliveredAt) : new Date(deliveredAt.getTime());
+  const validBase = Number.isNaN(base.getTime()) ? new Date() : base;
+  return new Date(validBase.getTime() + safeHours * 3600 * 1000);
+}
+
+export function shouldTriggerMediaDeletionOnTransition(
+  previousStatus: string | null | undefined,
+  nextStatus: string,
+): 'schedule' | 'cancel' | 'noop' {
+  if (nextStatus === 'Delivered') {
+    return 'schedule';
+  }
+  if (previousStatus === 'Delivered' && nextStatus !== 'Delivered') {
+    return 'cancel';
+  }
+  return 'noop';
+}
+
+export function isMediaDueForDeletion(params: {
+  orderStatus: string;
+  deleteScheduledAt: Date | string | null | undefined;
+  deletionStatus: string;
+  now?: Date;
+}): boolean {
+  if (params.orderStatus !== 'Delivered') return false;
+  if (params.deletionStatus !== 'scheduled' && params.deletionStatus !== 'failed') return false;
+  if (!params.deleteScheduledAt) return false;
+  const scheduled =
+    typeof params.deleteScheduledAt === 'string'
+      ? new Date(params.deleteScheduledAt)
+      : params.deleteScheduledAt;
+  if (Number.isNaN(scheduled.getTime())) return false;
+  const current = params.now ?? new Date();
+  return current.getTime() >= scheduled.getTime();
+}
+
+export type TrackingStageCode = 'RECEIVED' | 'PROCESSING' | 'READY' | 'DELIVERED' | 'CANCELLED';
+
+export function mapOrderStatusToTrackingStage(status: string): TrackingStageCode {
+  if (status === 'Delivered') return 'DELIVERED';
+  if (status === 'Cancelled' || status === 'Returned') return 'CANCELLED';
+  if (status === 'Ready' || status === 'Out for Delivery') return 'READY';
+  if (
+    status === 'Sorting' ||
+    status === 'In Progress' ||
+    status === 'Quality Inspection' ||
+    status === 'Reprocessing'
+  ) {
+    return 'PROCESSING';
+  }
+  return 'RECEIVED';
+}
+
+export const TRACKING_STAGE_LABELS_AR: Record<TrackingStageCode, string> = {
+  RECEIVED: 'تم الاستلام',
+  PROCESSING: 'قيد الغسيل والمعالجة',
+  READY: 'جاهز للتسليم',
+  DELIVERED: 'تم التسليم',
+  CANCELLED: 'ملغي / مرتجع',
+};
+
+export const TRACKING_STAGE_LABELS_EN: Record<TrackingStageCode, string> = {
+  RECEIVED: 'RECEIVED',
+  PROCESSING: 'PROCESSING',
+  READY: 'READY',
+  DELIVERED: 'DELIVERED',
+  CANCELLED: 'CANCELLED',
+};
+
+export function normalizePhoneDigits(phone: string): string {
+  const digits = phone.replace(/[^\d]/g, '');
+  if (digits.startsWith('964')) return digits;
+  if (digits.startsWith('07')) return `964${digits.slice(1)}`;
+  if (digits.startsWith('7')) return `964${digits}`;
+  return digits;
+}
+
+export function maskPhoneNumber(phone: string | null | undefined): string {
+  if (!phone) return '—';
+  const raw = phone.trim();
+  const digits = raw.replace(/[^\d]/g, '');
+  if (digits.length < 6) return '***';
+  const prefix = digits.slice(0, 3);
+  const suffix = digits.slice(-2);
+  return `+${prefix} *** *** ${suffix}`;
+}
+
+export function matchesOrderPhoneVerification(
+  customerPhone: string | null | undefined,
+  submittedPhoneOrLast4: string | null | undefined,
+): boolean {
+  if (!customerPhone || !submittedPhoneOrLast4) return false;
+  const cleanSubmitted = submittedPhoneOrLast4.replace(/[^\d]/g, '');
+  if (cleanSubmitted.length < 4) return false;
+  const normCustomer = normalizePhoneDigits(customerPhone);
+  if (cleanSubmitted.length === 4) {
+    return normCustomer.endsWith(cleanSubmitted);
+  }
+  return normalizePhoneDigits(submittedPhoneOrLast4) === normCustomer;
+}
+
+export function buildReadyWhatsAppText(params: {
+  customerName: string;
+  orderNumber: string;
+  readyAtLabel?: string;
+  trackUrl: string;
+  customTemplateAr?: string | null;
+}): string {
+  if (params.customTemplateAr && params.customTemplateAr.trim()) {
+    return params.customTemplateAr
+      .replaceAll('{{customerName}}', params.customerName || 'عميلنا العزيز')
+      .replaceAll('{{orderNumber}}', params.orderNumber)
+      .replaceAll('{{deliveryDate}}', params.readyAtLabel || 'اليوم')
+      .replaceAll('{{trackUrl}}', params.trackUrl);
+  }
+  return [
+    `مرحباً ${params.customerName}،`,
+    `طلبك في غيمة لوندري رقم ${params.orderNumber} أصبح جاهزاً للتسليم 🎉`,
+    params.readyAtLabel ? `الموعد المتاح للتسليم: ${params.readyAtLabel}` : '',
+    `يمكنك متابعة حالة الطلب والتفاصيل عبر الرابط: ${params.trackUrl}`,
+    `غيمة لوندري — مجمع دار السلام`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+

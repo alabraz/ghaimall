@@ -177,6 +177,17 @@ async function resolveProvisionedFirebaseActor(decoded: {
       .onConflictDoNothing();
   }
 
+  // Ensure designated SUPER_ADMIN_EMAIL retains SUPER_ADMIN role even if profile existed prior to role seeding
+  if (email === BOOTSTRAP_SUPER_ADMIN_EMAIL) {
+    const [superRole] = await db.select().from(roles).where(eq(roles.code, 'SUPER_ADMIN'));
+    if (superRole) {
+      await db
+        .insert(userRoles)
+        .values({ profileId: profile.id, roleId: superRole.id })
+        .onConflictDoNothing();
+    }
+  }
+
   const actor = await loadActorByProfileId(profile.id);
   if (!actor) throw new Error('ACCOUNT_NOT_PROVISIONED');
   return actor;
@@ -221,6 +232,8 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
           'هذا الحساب غير مسجل؛ يتم إنشاء حسابات الشقق والموظفين وكلمات المرور من لوحة الإدارة فقط.',
       });
     }
+    const reason = err instanceof Error ? err.message : 'TOKEN_VERIFICATION_FAILED';
+    console.warn('Auth token verification rejected:', reason);
     return res.status(401).json({ error: 'جلسة المصادقة غير صالحة أو منتهية' });
   }
 }

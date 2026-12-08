@@ -27,6 +27,8 @@ interface ServiceItemRow {
   serviceId: number;
   nameAr: string;
   nameEn: string;
+  descriptionAr?: string | null;
+  descriptionEn?: string | null;
   unitLabelAr: string;
   imageUrl?: string | null;
   priceIqd: number;
@@ -244,7 +246,16 @@ export const PricingPage: React.FC = () => {
                           className="h-9 w-9 rounded-lg border border-slate-200 object-cover"
                         />
                       )}
-                      <span>{locale === 'ar' ? item.nameAr : item.nameEn}</span>
+                      <div>
+                        <span className="block font-semibold text-slate-900">
+                          {locale === 'ar' ? item.nameAr : item.nameEn}
+                        </span>
+                        {(locale === 'ar' ? item.descriptionAr : item.descriptionEn) && (
+                          <span className="mt-0.5 block text-xs font-normal text-slate-500">
+                            {locale === 'ar' ? item.descriptionAr : item.descriptionEn}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </td>
                   <td className="px-5 py-3.5 text-slate-600">

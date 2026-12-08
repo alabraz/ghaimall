@@ -17,11 +17,84 @@ import { deliveryAdminRouter } from './server/modules/admin/delivery.routes.ts';
 import { financeAdminRouter } from './server/modules/admin/finance.routes.ts';
 import { settingsAdminRouter } from './server/modules/admin/settings.routes.ts';
 import { whatsappRouter } from './server/modules/whatsapp/whatsapp.routes.ts';
+import { communicationMediaRouter } from './server/modules/admin/communicationMedia.routes.ts';
+import { startMediaRetentionScheduler } from './server/modules/media/mediaRetention.service.ts';
+import { ensureDatabaseSchema } from './src/db/ensureSchema.ts';
+import { runFullSeed } from './src/db/seed.ts';
+import { firebaseProjectId, hasExplicitServiceAccount } from './src/lib/firebase-admin.ts';
 
 const PORT = Number(process.env.PORT || 3000);
-const isProduction = process.env.NODE_ENV === 'production';
+const distDir = path.resolve(process.cwd(), 'dist');
+const distIndexFile = path.resolve(distDir, 'index.html');
+const isCompiledEntry = path.basename(process.argv[1] || '').endsWith('.js');
+const isProduction =
+  process.env.NODE_ENV === 'production' ||
+  (isCompiledEntry && fs.existsSync(distIndexFile) && process.env.NODE_ENV !== 'development');
+
+function isAllowedOrigin(origin: string, allowedOriginsEnv: string[]): boolean {
+  if (
+    origin.includes('localhost') ||
+    origin.includes('127.0.0.1') ||
+    origin.endsWith('.run.app') ||
+    origin.endsWith('.web.app') ||
+    origin.endsWith('.firebaseapp.com') ||
+    origin.endsWith('.hostingersite.com') ||
+    origin.endsWith('.hstgr.io') ||
+    allowedOriginsEnv.includes(origin)
+  ) {
+    return true;
+  }
+
+  try {
+    const parsed = new URL(origin);
+    if (
+      parsed.hostname === 'ghaymalaundary.store' ||
+      parsed.hostname === 'www.ghaymalaundary.store'
+    ) {
+      return true;
+    }
+    if (process.env.APP_URL) {
+      const appUrl = new URL(process.env.APP_URL);
+      if (parsed.origin === appUrl.origin) return true;
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
+}
+
+async function ensureDatabaseReady(): Promise<boolean> {
+  if (!process.env.DATABASE_URL && !process.env.SQL_HOST) {
+    console.warn('Database env vars (DATABASE_URL or SQL_HOST) are not set; skipping auto-seed.');
+    return false;
+  }
+  try {
+    const schemaStatus = await ensureDatabaseSchema();
+    if (!schemaStatus.alreadyUpToDate && schemaStatus.executedStatements > 0) {
+      console.log(
+        `Database schema synchronized automatically (${schemaStatus.executedStatements} statements).`,
+      );
+    }
+    await runFullSeed();
+    return true;
+  } catch (err) {
+    console.warn(
+      'Database schema/seed initialization skipped or failed:',
+      err instanceof Error ? err.message : err,
+    );
+    return false;
+  }
+}
 
 async function startServer() {
+  if (process.argv.includes('--seed-only')) {
+    await ensureDatabaseSchema();
+    const stats = await runFullSeed();
+    console.log('Database seed completed:', stats);
+    process.exit(0);
+  }
+
   const app = express();
 
   app.set('trust proxy', 1);
@@ -42,12 +115,7 @@ async function startServer() {
     cors({
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        if (
-          origin.includes('localhost') ||
-          origin.includes('127.0.0.1') ||
-          origin.endsWith('.run.app') ||
-          allowedOriginsEnv.includes(origin)
-        ) {
+        if (isAllowedOrigin(origin, allowedOriginsEnv)) {
           return callback(null, true);
         }
         return callback(new Error('Origin not allowed by CORS policy'));
@@ -69,9 +137,18 @@ async function startServer() {
   });
   app.use('/api', apiLimiter);
 
-  // Healthcheck
+  // Healthcheck (Hostinger Node.js / Cloud Run / Load Balancer)
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'ghayma-laundry-api', timezone: 'Asia/Baghdad' });
+    res.json({
+      status: 'ok',
+      service: 'ghayma-laundry-api',
+      runtime: 'nodejs',
+      mode: isProduction ? 'production' : 'development',
+      firebaseProjectId,
+      firebaseAdminCredentials: hasExplicitServiceAccount ? 'explicit' : 'default',
+      databaseConfigured: Boolean(process.env.DATABASE_URL || process.env.SQL_HOST),
+      timezone: 'Asia/Baghdad',
+    });
   });
 
   // Domain API Routes
@@ -86,6 +163,11 @@ async function startServer() {
   app.use('/api/admin/delivery', deliveryAdminRouter);
   app.use('/api/admin/finance', financeAdminRouter);
   app.use('/api/admin/settings', settingsAdminRouter);
+  app.use('/api/admin/comm-media', communicationMediaRouter);
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -95,20 +177,33 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { maxAge: '1h' }));
     app.get('*', (_req, res) => {
-      const indexFile = path.resolve(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
+      if (fs.existsSync(distIndexFile)) {
+        res.sendFile(distIndexFile);
       } else {
-        res.status(404).send('Build output not found');
+        res.status(404).send('Build output not found. Run npm run build first.');
       }
     });
   }
 
+  const dbReadyPromise = ensureDatabaseReady().then((ready) => {
+    if (ready) {
+      startMediaRetentionScheduler();
+    }
+    return ready;
+  });
+
+  // Wait up to 4s so normal/fresh DB schema + seed completes before accepting first requests
+  await Promise.race([
+    dbReadyPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+  ]);
+
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Ghayma Laundry server running on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Ghayma Laundry Node.js server (${isProduction ? 'production' : 'development'}) running on http://0.0.0.0:${PORT}`,
+    );
   });
 }
 

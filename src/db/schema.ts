@@ -1,6 +1,7 @@
 import { relations } from 'drizzle-orm';
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -240,10 +241,13 @@ export const serviceItems = pgTable('service_items', {
     .references(() => services.id, { onDelete: 'cascade' }),
   nameAr: text('name_ar').notNull(),
   nameEn: text('name_en').notNull(),
+  descriptionAr: text('description_ar'),
+  descriptionEn: text('description_en'),
   unitLabelAr: text('unit_label_ar').notNull().default('قطعة'),
   imageUrl: text('image_url'),
   priceIqd: integer('price_iqd').notNull(),
   costIqd: integer('cost_iqd').notNull().default(0),
+  sortOrder: integer('sort_order').notNull().default(0),
   isActive: boolean('is_active').notNull().default(true),
 });
 
@@ -296,6 +300,14 @@ export const orders = pgTable('orders', {
   notes: text('notes'),
   qrToken: text('qr_token').notNull().unique(),
   source: text('source').notNull().default('web_booking'),
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  deliveredByProfileId: uuid('delivered_by_profile_id').references(() => profiles.id, {
+    onDelete: 'set null',
+  }),
+  deliveredByName: text('delivered_by_name'),
+  mediaDeleteScheduledAt: timestamp('media_delete_scheduled_at', { withTimezone: true }),
+  mediaDeletedAt: timestamp('media_deleted_at', { withTimezone: true }),
+  mediaDeletionStatus: text('media_deletion_status').notNull().default('none'), // none | scheduled | cancelled | deleted | failed
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -331,22 +343,77 @@ export const orderStatusHistory = pgTable('order_status_history', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
-export const orderPhotos = pgTable('order_photos', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  orderId: uuid('order_id')
-    .notNull()
-    .references(() => orders.id, { onDelete: 'cascade' }),
-  orderItemId: uuid('order_item_id').references(() => orderItems.id, { onDelete: 'set null' }),
-  stage: text('stage').notNull(), // Customer Booking | Before Pickup | Direct Reception | During Processing | Quality Inspection | Before Delivery | Customer Complaint
-  storagePath: text('storage_path').notNull(),
-  mimeType: text('mime_type').notNull(),
-  sizeBytes: integer('size_bytes').notNull(),
-  damageNotes: text('damage_notes'),
-  isCustomerVisible: boolean('is_customer_visible').notNull().default(true),
-  uploadedByProfileId: uuid('uploaded_by_profile_id').references(() => profiles.id),
-  uploadedByName: text('uploaded_by_name').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const orderPhotos = pgTable(
+  'order_photos',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    orderItemId: uuid('order_item_id').references(() => orderItems.id, { onDelete: 'set null' }),
+    stage: text('stage').notNull(), // Customer Booking | Before Pickup | Direct Reception | During Processing | Quality Inspection | Before Delivery | Customer Complaint
+    storagePath: text('storage_path').notNull(),
+    storageProvider: text('storage_provider').notNull().default('local'), // s3 | local
+    bucketName: text('bucket_name'),
+    objectKey: text('object_key'),
+    sha256Hash: text('sha256_hash'),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    damageNotes: text('damage_notes'),
+    isCustomerVisible: boolean('is_customer_visible').notNull().default(true),
+    deleteScheduledAt: timestamp('delete_scheduled_at', { withTimezone: true }),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    deletionStatus: text('deletion_status').notNull().default('active'), // active | scheduled | cancelled | deleted | failed
+    deletionError: text('deletion_error'),
+    uploadedByProfileId: uuid('uploaded_by_profile_id').references(() => profiles.id),
+    uploadedByName: text('uploaded_by_name').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('order_photos_order_idx').on(table.orderId),
+    index('order_photos_deletion_idx').on(table.deletionStatus, table.deleteScheduledAt),
+    index('order_photos_object_key_idx').on(table.objectKey),
+  ],
+);
+
+export const mediaDeletionJobs = pgTable(
+  'media_deletion_jobs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    orderId: uuid('order_id')
+      .notNull()
+      .unique()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    scheduledFor: timestamp('scheduled_for', { withTimezone: true }).notNull(),
+    status: text('status').notNull().default('pending'), // pending | processing | completed | cancelled | failed
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    lastError: text('last_error'),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('media_deletion_jobs_due_idx').on(table.status, table.scheduledFor)],
+);
+
+export const mediaDeletionLogs = pgTable(
+  'media_deletion_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    jobId: uuid('job_id').references(() => mediaDeletionJobs.id, { onDelete: 'set null' }),
+    orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    orderPhotoId: uuid('order_photo_id').references(() => orderPhotos.id, { onDelete: 'set null' }),
+    objectKey: text('object_key').notNull(),
+    storageProvider: text('storage_provider').notNull(),
+    freedBytes: integer('freed_bytes').notNull().default(0),
+    status: text('status').notNull(), // deleted | skipped | failed | cancelled
+    errorMessage: text('error_message'),
+    executedBy: text('executed_by').notNull().default('system_scheduler'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('media_deletion_logs_order_idx').on(table.orderId, table.createdAt)],
+);
 
 export const deliveryTasks = pgTable('delivery_tasks', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -475,23 +542,56 @@ export const expenses = pgTable('expenses', {
 // 6. WHATSAPP, LOYALTY, AUDIT LOGS & SETTINGS
 // ============================================================================
 
-export const whatsappMessages = pgTable('whatsapp_messages', {
+export const whatsappMessages = pgTable(
+  'whatsapp_messages',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+    orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    direction: text('direction').notNull().default('outbound'), // outbound | inbound
+    eventType: text('event_type'),
+    idempotencyKey: text('idempotency_key'),
+    phoneNumber: text('phone_number').notNull(),
+    messageType: text('message_type').notNull(), // template | text | document
+    templateName: text('template_name'),
+    payloadPreview: text('payload_preview').notNull(),
+    providerMessageId: text('provider_message_id'),
+    status: text('status').notNull().default('not_configured'), // not_configured | queued | sent | delivered | read | failed | received
+    errorCode: text('error_code'),
+    errorMessage: text('error_message'),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdByProfileId: uuid('created_by_profile_id').references(() => profiles.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('whatsapp_messages_idempotency_unique_idx').on(table.idempotencyKey),
+    index('whatsapp_messages_order_idx').on(table.orderId, table.createdAt),
+  ],
+);
+
+export const whatsappSettings = pgTable('whatsapp_settings', {
   id: uuid('id').defaultRandom().primaryKey(),
-  customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'set null' }),
-  orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
-  phoneNumber: text('phone_number').notNull(),
-  messageType: text('message_type').notNull(), // template | text | document
-  templateName: text('template_name'),
-  payloadPreview: text('payload_preview').notNull(),
-  providerMessageId: text('provider_message_id'),
-  status: text('status').notNull().default('not_configured'), // not_configured | queued | sent | delivered | read | failed
-  errorCode: text('error_code'),
-  errorMessage: text('error_message'),
-  sentAt: timestamp('sent_at', { withTimezone: true }),
-  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
-  readAt: timestamp('read_at', { withTimezone: true }),
-  createdByProfileId: uuid('created_by_profile_id').references(() => profiles.id),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  settingKey: text('setting_key').notNull().unique().default('default'),
+  autoSendOnReady: boolean('auto_send_on_ready').notNull().default(true),
+  autoSendEvents: jsonb('auto_send_events')
+    .$type<Record<string, boolean>>()
+    .notNull()
+    .default({
+      order_ready: true,
+      order_created: false,
+      clothes_received: false,
+      order_delivered: false,
+    }),
+  selectedTemplateKey: text('selected_template_key').notNull().default('order_ready'),
+  customReadyMessageAr: text('custom_ready_message_ar'),
+  mediaRetentionHours: integer('media_retention_hours').notNull().default(48),
+  autoDeleteMediaEnabled: boolean('auto_delete_media_enabled').notNull().default(true),
+  updatedByProfileId: uuid('updated_by_profile_id').references(() => profiles.id, {
+    onDelete: 'set null',
+  }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const whatsappWebhookEvents = pgTable('whatsapp_webhook_events', {
@@ -555,20 +655,43 @@ export const visitorConsents = pgTable('visitor_consents', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
-export const customerNotifications = pgTable('customer_notifications', {
+export const customerNotifications = pgTable(
+  'customer_notifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'cascade' }),
+    profileId: uuid('profile_id').references(() => profiles.id, { onDelete: 'cascade' }),
+    visitorKey: text('visitor_key'),
+    orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    eventKey: text('event_key'),
+    titleAr: text('title_ar').notNull(),
+    titleEn: text('title_en').notNull(),
+    bodyAr: text('body_ar').notNull(),
+    bodyEn: text('body_en').notNull(),
+    channel: text('channel').notNull().default('in_app'), // in_app | whatsapp | system
+    deliveryStatus: text('delivery_status').notNull().default('sent'), // sent | failed
+    isRead: boolean('is_read').notNull().default(false),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    actionUrl: text('action_url'),
+    createdByProfileId: uuid('created_by_profile_id').references(() => profiles.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('customer_notifications_event_key_unique_idx').on(table.eventKey),
+    index('customer_notifications_customer_idx').on(table.customerId, table.isRead, table.createdAt),
+  ],
+);
+
+export const notificationPreferences = pgTable('notification_preferences', {
   id: uuid('id').defaultRandom().primaryKey(),
-  customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'cascade' }),
-  profileId: uuid('profile_id').references(() => profiles.id, { onDelete: 'cascade' }),
-  visitorKey: text('visitor_key'),
-  orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
-  titleAr: text('title_ar').notNull(),
-  titleEn: text('title_en').notNull(),
-  bodyAr: text('body_ar').notNull(),
-  bodyEn: text('body_en').notNull(),
-  channel: text('channel').notNull().default('in_app'), // in_app | whatsapp | system
-  isRead: boolean('is_read').notNull().default(false),
-  createdByProfileId: uuid('created_by_profile_id').references(() => profiles.id),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  customerId: uuid('customer_id')
+    .notNull()
+    .unique()
+    .references(() => customers.id, { onDelete: 'cascade' }),
+  inAppEnabled: boolean('in_app_enabled').notNull().default(true),
+  whatsappOptIn: boolean('whatsapp_opt_in').notNull().default(true),
+  webPushEnabled: boolean('web_push_enabled').notNull().default(false),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const journalEntries = pgTable('journal_entries', {
