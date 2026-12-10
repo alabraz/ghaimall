@@ -17,11 +17,13 @@ import {
   orders,
   payments,
   profiles,
+  services,
 } from '../../../src/db/schema.ts';
 import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
 import { defaultMediaStorageAdapter } from '../../utils/objectStorage.ts';
 import { handleOrderStatusTransitionSideEffects } from '../orders/orderLifecycle.service.ts';
+import { sendBusinessBookingWhatsAppNotification } from '../whatsapp/whatsapp.service.ts';
 import {
   canAccessOrder,
   hasPermission,
@@ -431,11 +433,12 @@ ordersAdminRouter.get('/photos/:photoId/file', async (req: AuthRequest, res) => 
     });
   }
 
-  const provider = (photo.storageProvider === 's3' ? 's3' : 'local') as 's3' | 'local';
+  const provider = (photo.storageProvider === 'supabase' ? 'supabase' : 'local') as 'supabase' | 'local';
   const key = photo.objectKey || photo.storagePath;
   const fetched = await defaultMediaStorageAdapter.getObjectBuffer({
     provider,
     objectKey: key,
+    bucketName: photo.bucketName,
   });
 
   if (!fetched) {
@@ -445,4 +448,96 @@ ordersAdminRouter.get('/photos/:photoId/file', async (req: AuthRequest, res) => 
   res.setHeader('Content-Type', photo.mimeType);
   res.setHeader('Cache-Control', 'private, no-store');
   return res.send(fetched.buffer);
+});
+
+ordersAdminRouter.post('/:orderId/resend-whatsapp', async (req: AuthRequest, res) => {
+  const actor = req.actor!;
+  if (!hasPermission(actor.roles, 'whatsapp.send') && !hasPermission(actor.roles, 'orders.write')) {
+    return res.status(403).json({ error: 'لا تملك صلاحية إعادة إرسال إشعار واتساب' });
+  }
+
+  const [order] = await db.select().from(orders).where(eq(orders.id, req.params.orderId));
+  if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+
+  const [customer] = await db.select().from(customers).where(eq(customers.id, order.customerId));
+  let buildingCode: string | null = null;
+  let floorNumber: number | null = null;
+  let apartmentNumber: string | null = null;
+
+  if (order.apartmentId) {
+    const [apt] = await db.select().from(apartments).where(eq(apartments.id, order.apartmentId));
+    if (apt) {
+      floorNumber = apt.floorNumber;
+      apartmentNumber = apt.apartmentNumber;
+      const [bldg] = await db.select().from(buildings).where(eq(buildings.id, apt.buildingId));
+      buildingCode = bldg?.buildingCode ?? null;
+    }
+  }
+
+  const items = await db
+    .select({
+      item: orderItems,
+      serviceNameAr: services.nameAr,
+    })
+    .from(orderItems)
+    .leftJoin(services, eq(orderItems.serviceId, services.id))
+    .where(eq(orderItems.orderId, order.id));
+
+  const bizWa = await sendBusinessBookingWhatsAppNotification({
+    orderId: order.id,
+    customerId: order.customerId,
+    createdByProfileId: actor.profileId,
+    forceResend: true,
+    booking: {
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      status: order.status,
+      customerName: customer?.fullName || 'عميل غيمة',
+      customerPhone: customer?.primaryPhone || '—',
+      buildingCode,
+      floorNumber,
+      apartmentNumber,
+      serviceMode: order.serviceMode,
+      urgencyTier: order.urgencyTier,
+      pickupScheduledAt: order.pickupScheduledAt,
+      expectedReadyAt: order.expectedReadyAt,
+      subtotalIqd: order.subtotalIqd,
+      deliveryFeeIqd: order.deliveryFeeIqd,
+      urgencyFeeIqd: order.urgencyFeeIqd,
+      discountIqd: order.discountIqd,
+      totalIqd: order.totalIqd,
+      paidIqd: order.paidIqd,
+      remainingIqd: order.remainingIqd,
+      paymentMethod: order.paymentMethod,
+      notes: order.notes,
+      items: items.map(({ item, serviceNameAr }) => ({
+        serviceNameAr,
+        itemNameAr: item.itemNameAr,
+        fabricNameAr: item.fabricNameAr,
+        quantity: item.quantity,
+        pricingMethod: item.pricingMethod,
+        unitPriceIqd: item.unitPriceIqd,
+        lineTotalIqd: item.lineTotalIqd,
+        notes: item.notes,
+      })),
+    },
+  });
+
+  await writeAuditLog({
+    actorProfileId: actor.profileId,
+    actorEmail: actor.email,
+    actorRole: actor.roles.join(','),
+    action: 'RESEND_BUSINESS_WHATSAPP_ALERT',
+    targetTable: 'orders',
+    targetId: order.id,
+    metadata: {
+      orderNumber: order.orderNumber,
+      targetNumber: bizWa.targetNumber,
+      status: bizWa.status,
+      dispatched: bizWa.dispatched,
+    },
+    ipAddress: req.ip,
+  });
+
+  return res.json({ businessWhatsapp: bizWa });
 });

@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  AlarmClock,
   Camera,
   Clock,
   Columns2,
   DollarSign,
+  Inbox,
   MessageCircle,
   Printer,
   RotateCcw,
@@ -103,6 +106,10 @@ interface OrderDetailPayload {
     id: string;
     itemNameAr: string;
     itemNameEn: string | null;
+    fabricNameAr?: string | null;
+    pricingMethod?: string | null;
+    dimensionsJson?: { weightKg?: number; lengthM?: number; widthM?: number; areaSqm?: number } | null;
+    notes?: string | null;
     quantity: number;
     unitPriceIqd: number;
     lineTotalIqd: number;
@@ -135,10 +142,11 @@ interface OrderDetailPayload {
 export const AdminOrdersPage: React.FC = () => {
   const { t, locale } = useI18n();
   const qc = useQueryClient();
+  const [searchParams] = useSearchParams();
 
   // Multi-field search filters
   const [statusFilter, setStatusFilter] = useState<string>('');
-  const [searchQ, setSearchQ] = useState('');
+  const [searchQ, setSearchQ] = useState(() => searchParams.get('q') || '');
   const [buildingFilter, setBuildingFilter] = useState('');
   const [floorFilter, setFloorFilter] = useState('');
   const [apartmentFilter, setApartmentFilter] = useState('');
@@ -150,9 +158,9 @@ export const AdminOrdersPage: React.FC = () => {
 
   // Partial / Full payment inline state
   const [payAmount, setPayAmount] = useState<number>(0);
-  const [payMethod, setPayMethod] = useState<'cash_at_store' | 'cash_on_delivery' | 'superqi' | 'zaincash'>('cash_at_store');
-  const [payRef, setPayRef] = useState('');
+  const [payMethod, setPayMethod] = useState<'cash_at_store' | 'cash_on_delivery'>('cash_at_store');
   const [payMessage, setPayMessage] = useState<string | null>(null);
+  const [bizWaFeedback, setBizWaFeedback] = useState<string | null>(null);
 
   // Photo Upload + Camera state
   const [photoStage, setPhotoStage] = useState<PhotoStage>('Direct Reception');
@@ -166,6 +174,8 @@ export const AdminOrdersPage: React.FC = () => {
   // Modals
   const [printOpen, setPrintOpen] = useState(false);
   const [waOpen, setWaOpen] = useState(false);
+  const [waPresetMode, setWaPresetMode] = useState<'text' | 'template'>('text');
+  const [waPresetTemplate, setWaPresetTemplate] = useState<string>('order_ready');
 
   const { data, isLoading } = useQuery<{
     orders: OrderSummary[];
@@ -219,11 +229,9 @@ export const AdminOrdersPage: React.FC = () => {
           orderId: selectedOrderId,
           method: payMethod,
           amountIqd: payAmount,
-          externalTxRef: payRef || undefined,
         }),
       }),
     onSuccess: (res) => {
-      setPayRef('');
       setPayMessage(
         t(
           `تم تسجيل الدفعة وإصدار وصل ${res.receipt.receiptNumber} وتحديث المتبقي في النظام وحساب العميل`,
@@ -236,6 +244,42 @@ export const AdminOrdersPage: React.FC = () => {
     },
     onError: (err: unknown) => {
       setPayMessage(err instanceof Error ? err.message : t('تعذر تسجيل الدفعة', 'Payment failed'));
+    },
+  });
+
+  const resendBizWaMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<{
+        businessWhatsapp: {
+          dispatched: boolean;
+          waMeUrl: string;
+          targetNumber: string;
+          status: string;
+        };
+      }>(`/api/admin/orders/${orderId}/resend-whatsapp`, {
+        method: 'POST',
+        requireAuthToken: true,
+      }),
+    onSuccess: (res) => {
+      if (res.businessWhatsapp.dispatched) {
+        setBizWaFeedback(
+          t(
+            `تم إعادة إرسال تنبيه الإدارة إلى ${res.businessWhatsapp.targetNumber} عبر Cloud API`,
+            `Business alert sent to ${res.businessWhatsapp.targetNumber}`,
+          ),
+        );
+      } else {
+        setBizWaFeedback(
+          t(
+            `تم تجهيز رسالة الإدارة إلى ${res.businessWhatsapp.targetNumber} — تفتح الآن في واتساب`,
+            `Opening WhatsApp alert for ${res.businessWhatsapp.targetNumber}`,
+          ),
+        );
+        window.open(res.businessWhatsapp.waMeUrl, '_blank', 'noopener,noreferrer');
+      }
+    },
+    onError: (err: unknown) => {
+      setBizWaFeedback(err instanceof Error ? err.message : t('تعذر إرسال التنبيه', 'Resend failed'));
     },
   });
 
@@ -546,15 +590,31 @@ export const AdminOrdersPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setWaOpen(true)}
+                  onClick={() => {
+                    setWaPresetMode('text');
+                    setWaPresetTemplate('order_ready');
+                    setWaOpen(true);
+                  }}
                   className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   <MessageCircle className="h-3.5 w-3.5" />
-                  <span>WhatsApp</span>
+                  <span>{t('واتساب العميل', 'Customer WA')}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedOrderId(null)}
+                  disabled={resendBizWaMutation.isPending}
+                  onClick={() => resendBizWaMutation.mutate(detail.order.id)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  <span>{t('إشعار الإدارة 07887771110', 'Alert 07887771110')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedOrderId(null);
+                    setBizWaFeedback(null);
+                  }}
                   className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
                   aria-label={t('إغلاق', 'Close')}
                 >
@@ -562,6 +622,54 @@ export const AdminOrdersPage: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {/* Quick WhatsApp Templates, Inbox & Reminder Actions */}
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setWaPresetMode('template');
+                  setWaPresetTemplate('order_created');
+                  setWaOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-50"
+              >
+                <MessageCircle className="h-3 w-3" />
+                <span>{t('تأكيد الحجز واتساب', 'Confirm Booking WA')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWaPresetMode('template');
+                  setWaPresetTemplate('order_ready');
+                  setWaOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-50"
+              >
+                <MessageCircle className="h-3 w-3" />
+                <span>{t('تنبيه الجاهزية واتساب', 'Ready Alert WA')}</span>
+              </button>
+              <Link
+                to={`/admin/whatsapp-inbox?phone=${encodeURIComponent(detail.customer.primaryPhone)}&customerId=${encodeURIComponent(detail.customer.id)}&orderId=${encodeURIComponent(detail.order.id)}`}
+                className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 font-semibold text-blue-800 hover:bg-blue-50"
+              >
+                <Inbox className="h-3 w-3" />
+                <span>{t('فتح المحادثة في صندوق الوارد', 'Open in WA Inbox')}</span>
+              </Link>
+              <Link
+                to={`/admin/reminders?orderId=${encodeURIComponent(detail.order.id)}`}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 font-semibold text-amber-900 hover:bg-amber-50"
+              >
+                <AlarmClock className="h-3 w-3" />
+                <span>{t('تذكير العميل', 'Schedule Reminder')}</span>
+              </Link>
+            </div>
+
+            {bizWaFeedback && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-900">
+                {bizWaFeedback}
+              </div>
+            )}
 
             {/* Live Courier Pickup Status Banner */}
             <div className="flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
@@ -591,16 +699,48 @@ export const AdminOrdersPage: React.FC = () => {
                 )}
               </div>
               <div className="divide-y divide-slate-200/70 border-t border-slate-200 pt-2">
-                {detail.items.map((it) => (
-                  <div key={it.id} className="flex justify-between py-1.5">
-                    <span>
-                      {it.itemNameAr} × <strong className="font-mono">{it.quantity}</strong>
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums">
-                      {formatIqd(it.lineTotalIqd, locale)}
-                    </span>
-                  </div>
-                ))}
+                {detail.items.map((it) => {
+                  const isInspection = it.pricingMethod === 'inspection';
+                  const dimLabel = it.dimensionsJson
+                    ? [
+                        it.dimensionsJson.weightKg ? `${it.dimensionsJson.weightKg} كغم` : null,
+                        it.dimensionsJson.lengthM && it.dimensionsJson.widthM
+                          ? `${it.dimensionsJson.lengthM}×${it.dimensionsJson.widthM} م`
+                          : it.dimensionsJson.lengthM
+                            ? `${it.dimensionsJson.lengthM} م`
+                            : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : null;
+                  return (
+                    <div key={it.id} className="flex items-start justify-between gap-2 py-1.5">
+                      <div>
+                        <span className="font-semibold text-slate-900">
+                          {it.itemNameAr} × <strong className="font-mono">{it.quantity}</strong>
+                        </span>
+                        {(it.fabricNameAr || dimLabel || it.notes) && (
+                          <span className="block text-[11px] text-slate-500">
+                            {[
+                              it.fabricNameAr ? `قماش: ${it.fabricNameAr}` : null,
+                              dimLabel,
+                              it.notes,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {isInspection ? (
+                          <span className="text-amber-700">{t('يتطلب معاينة', 'Inspection')}</span>
+                        ) : (
+                          formatIqd(it.lineTotalIqd, locale)
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
               <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-2 text-xs">
                 <div>
@@ -673,21 +813,10 @@ export const AdminOrdersPage: React.FC = () => {
                   >
                     <option value="cash_at_store">{t('نقداً في المغسلة', 'Cash at Store')}</option>
                     <option value="cash_on_delivery">{t('نقداً عند التسليم', 'COD')}</option>
-                    <option value="superqi">SuperQi</option>
-                    <option value="zaincash">ZainCash</option>
                   </select>
-                  {(payMethod === 'superqi' || payMethod === 'zaincash') ? (
-                    <input
-                      value={payRef}
-                      onChange={(e) => setPayRef(e.target.value)}
-                      placeholder={t('رقم العملية', 'Tx Ref')}
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs"
-                    />
-                  ) : (
-                    <div className="flex items-center text-[11px] text-slate-500 px-1">
-                      {t('متبقي بعد الدفعة:', 'After:')} {formatIqd(Math.max(0, detail.order.remainingIqd - (payAmount || 0)), locale)}
-                    </div>
-                  )}
+                  <div className="flex items-center text-[11px] text-slate-500 px-1">
+                    {t('متبقي بعد الدفعة:', 'After:')} {formatIqd(Math.max(0, detail.order.remainingIqd - (payAmount || 0)), locale)}
+                  </div>
                   <button
                     type="submit"
                     disabled={payAmount <= 0 || payAmount > detail.order.remainingIqd || recordPaymentMutation.isPending}
@@ -923,9 +1052,9 @@ export const AdminOrdersPage: React.FC = () => {
             orderId={detail.order.id}
             customerName={detail.customer.fullName}
             orderNumber={detail.order.orderNumber}
-            defaultMode="text"
-            initialCustomText={autoWhatsAppText}
-            defaultTemplateKey="order_ready"
+            defaultMode={waPresetMode}
+            initialCustomText={waPresetMode === 'text' ? autoWhatsAppText : undefined}
+            defaultTemplateKey={waPresetTemplate}
           />
 
           <CameraCaptureModal

@@ -12,11 +12,12 @@ import {
   loyaltyTransactions,
   orders,
   payments,
+  whatsappCustomerConsents,
   whatsappMessages,
 } from '../../../src/db/schema.ts';
 import { requireAuth, requirePermission, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
-import { getLoyaltyTierInfo } from '../../../src/utils/domainRules.ts';
+import { getLoyaltyTierInfo, normalizePhoneDigits } from '../../../src/utils/domainRules.ts';
 
 export const customersAdminRouter = Router();
 
@@ -144,7 +145,17 @@ customersAdminRouter.get('/:customerId', requirePermission('customers.read'), as
       .select()
       .from(whatsappMessages)
       .where(eq(whatsappMessages.customerId, cust.id))
-      .orderBy(desc(whatsappMessages.createdAt));
+      .orderBy(desc(whatsappMessages.createdAt))
+      .limit(20);
+
+    const normalizedPhone = normalizePhoneDigits(cust.primaryPhone);
+    const [consent] = normalizedPhone
+      ? await db
+          .select()
+          .from(whatsappCustomerConsents)
+          .where(eq(whatsappCustomerConsents.phoneNumber, normalizedPhone))
+          .limit(1)
+      : [];
 
     const earnedTotal = custLoyalty
       .filter((l) => l.pointsDelta > 0)
@@ -167,6 +178,7 @@ customersAdminRouter.get('/:customerId', requirePermission('customers.read'), as
         tier: getLoyaltyTierInfo(cust.loyaltyPoints),
       },
       whatsappMessages: custMessages,
+      whatsappConsent: consent ?? null,
     });
   } catch (err) {
     console.error('CRM detail error:', err);

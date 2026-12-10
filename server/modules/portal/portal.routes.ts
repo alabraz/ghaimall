@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lte, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
 import {
@@ -19,11 +19,13 @@ import {
   orders,
   payments,
   profiles,
+  pushSubscriptions,
   receipts,
 } from '../../../src/db/schema.ts';
 import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
 import { getLoyaltyTierInfo } from '../../../src/utils/domainRules.ts';
+import { getPushRuntimeStatus } from '../notifications/notifications.service.ts';
 
 export const portalRouter = Router();
 
@@ -131,13 +133,20 @@ portalRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    const now = new Date();
     const notifications = actor.customerId
       ? await db
           .select()
           .from(customerNotifications)
-          .where(eq(customerNotifications.customerId, actor.customerId))
+          .where(
+            and(
+              eq(customerNotifications.customerId, actor.customerId),
+              ne(customerNotifications.deliveryStatus, 'cancelled'),
+              or(isNull(customerNotifications.scheduledFor), lte(customerNotifications.scheduledFor, now)),
+            ),
+          )
           .orderBy(desc(customerNotifications.createdAt))
-          .limit(30)
+          .limit(60)
       : [];
 
     const earnedTotal = loyaltyLogs
@@ -174,13 +183,50 @@ portalRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+portalRouter.get('/notifications', requireAuth, async (req: AuthRequest, res) => {
+  const actor = req.actor!;
+  if (!actor.customerId) {
+    return res.json({ notifications: [], unreadCount: 0 });
+  }
+  const statusFilter = typeof req.query.status === 'string' ? req.query.status.toUpperCase() : 'ALL';
+  const now = new Date();
+  const rows = await db
+    .select()
+    .from(customerNotifications)
+    .where(
+      and(
+        eq(customerNotifications.customerId, actor.customerId),
+        ne(customerNotifications.deliveryStatus, 'cancelled'),
+        or(isNull(customerNotifications.scheduledFor), lte(customerNotifications.scheduledFor, now)),
+      ),
+    )
+    .orderBy(desc(customerNotifications.createdAt))
+    .limit(100);
+
+  const filtered = rows.filter((n) => {
+    const normalizedStatus = (n.status || (n.isRead ? 'READ' : 'UNREAD')).toUpperCase();
+    if (statusFilter === 'ALL') return normalizedStatus !== 'ARCHIVED';
+    return normalizedStatus === statusFilter;
+  });
+  const unreadCount = rows.filter(
+    (n) => !n.isRead && (n.status || 'UNREAD').toUpperCase() !== 'ARCHIVED',
+  ).length;
+  return res.json({ notifications: filtered, unreadCount });
+});
+
 portalRouter.post('/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
   const actor = req.actor!;
   if (!actor.customerId) return res.json({ ok: true });
+  const now = new Date();
   await db
     .update(customerNotifications)
-    .set({ isRead: true, readAt: new Date() })
-    .where(eq(customerNotifications.customerId, actor.customerId));
+    .set({ isRead: true, status: 'READ', readAt: now })
+    .where(
+      and(
+        eq(customerNotifications.customerId, actor.customerId),
+        ne(customerNotifications.status, 'ARCHIVED'),
+      ),
+    );
   return res.json({ ok: true });
 });
 
@@ -189,9 +235,33 @@ portalRouter.post('/notifications/:notificationId/read', requireAuth, async (req
   if (!actor.customerId) {
     return res.status(403).json({ error: 'لا يوجد ملف عميل مرتبط بهذا الحساب' });
   }
+  const now = new Date();
   const [updated] = await db
     .update(customerNotifications)
-    .set({ isRead: true, readAt: new Date() })
+    .set({ isRead: true, status: 'READ', readAt: now })
+    .where(
+      and(
+        eq(customerNotifications.id, req.params.notificationId),
+        eq(customerNotifications.customerId, actor.customerId),
+      ),
+    )
+    .returning();
+
+  if (!updated) {
+    return res.status(404).json({ error: 'الإشعار غير موجود أو غير مصرح بالوصول إليه' });
+  }
+  return res.json({ ok: true, notification: updated });
+});
+
+portalRouter.post('/notifications/:notificationId/archive', requireAuth, async (req: AuthRequest, res) => {
+  const actor = req.actor!;
+  if (!actor.customerId) {
+    return res.status(403).json({ error: 'لا يوجد ملف عميل مرتبط بهذا الحساب' });
+  }
+  const now = new Date();
+  const [updated] = await db
+    .update(customerNotifications)
+    .set({ isRead: true, status: 'ARCHIVED', archivedAt: now, readAt: now })
     .where(
       and(
         eq(customerNotifications.id, req.params.notificationId),
@@ -208,20 +278,44 @@ portalRouter.post('/notifications/:notificationId/read', requireAuth, async (req
 
 portalRouter.get('/notification-preferences', requireAuth, async (req: AuthRequest, res) => {
   const actor = req.actor!;
+  const pushConfig = getPushRuntimeStatus();
   if (!actor.customerId) {
-    return res.json({ preferences: { inAppEnabled: true, whatsappOptIn: true, webPushEnabled: false } });
+    return res.json({
+      preferences: {
+        inAppEnabled: true,
+        whatsappOptIn: true,
+        webPushEnabled: false,
+        emailEnabled: false,
+        marketingOptIn: true,
+      },
+      pushConfig,
+      hasActivePushSubscription: false,
+    });
   }
   const [prefs] = await db
     .select()
     .from(notificationPreferences)
     .where(eq(notificationPreferences.customerId, actor.customerId))
     .limit(1);
+  const subs = await db
+    .select({ id: pushSubscriptions.id })
+    .from(pushSubscriptions)
+    .where(
+      and(
+        eq(pushSubscriptions.customerId, actor.customerId),
+        eq(pushSubscriptions.isActive, true),
+      ),
+    );
   return res.json({
     preferences: prefs ?? {
       inAppEnabled: true,
       whatsappOptIn: true,
       webPushEnabled: false,
+      emailEnabled: false,
+      marketingOptIn: true,
     },
+    pushConfig,
+    hasActivePushSubscription: subs.length > 0,
   });
 });
 
@@ -234,6 +328,8 @@ portalRouter.put('/notification-preferences', requireAuth, async (req: AuthReque
     inAppEnabled: z.boolean().optional(),
     whatsappOptIn: z.boolean().optional(),
     webPushEnabled: z.boolean().optional(),
+    emailEnabled: z.boolean().optional(),
+    marketingOptIn: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -246,6 +342,8 @@ portalRouter.put('/notification-preferences', requireAuth, async (req: AuthReque
       inAppEnabled: parsed.data.inAppEnabled ?? true,
       whatsappOptIn: parsed.data.whatsappOptIn ?? true,
       webPushEnabled: parsed.data.webPushEnabled ?? false,
+      emailEnabled: parsed.data.emailEnabled ?? false,
+      marketingOptIn: parsed.data.marketingOptIn ?? true,
     })
     .onConflictDoUpdate({
       target: notificationPreferences.customerId,
@@ -253,11 +351,100 @@ portalRouter.put('/notification-preferences', requireAuth, async (req: AuthReque
         inAppEnabled: parsed.data.inAppEnabled ?? undefined,
         whatsappOptIn: parsed.data.whatsappOptIn ?? undefined,
         webPushEnabled: parsed.data.webPushEnabled ?? undefined,
+        emailEnabled: parsed.data.emailEnabled ?? undefined,
+        marketingOptIn: parsed.data.marketingOptIn ?? undefined,
         updatedAt: new Date(),
       },
     })
     .returning();
   return res.json({ preferences: saved });
+});
+
+const pushSubscriptionSchema = z.object({
+  endpoint: z.string().url().max(1000),
+  keys: z.object({
+    p256dh: z.string().min(10).max(500),
+    auth: z.string().min(6).max(500),
+  }),
+  visitorKey: z.string().max(120).optional().nullable(),
+});
+
+portalRouter.post('/push-subscriptions', requireAuth, async (req: AuthRequest, res) => {
+  const actor = req.actor!;
+  const parsed = pushSubscriptionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'بيانات اشتراك إشعارات المتصفح غير صالحة' });
+  }
+
+  const now = new Date();
+  const [saved] = await db
+    .insert(pushSubscriptions)
+    .values({
+      profileId: actor.profileId,
+      customerId: actor.customerId ?? null,
+      visitorKey: parsed.data.visitorKey ?? null,
+      endpoint: parsed.data.endpoint,
+      p256dh: parsed.data.keys.p256dh,
+      auth: parsed.data.keys.auth,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 200) : null,
+      isActive: true,
+    })
+    .onConflictDoUpdate({
+      target: pushSubscriptions.endpoint,
+      set: {
+        profileId: actor.profileId,
+        customerId: actor.customerId ?? null,
+        visitorKey: parsed.data.visitorKey ?? null,
+        p256dh: parsed.data.keys.p256dh,
+        auth: parsed.data.keys.auth,
+        isActive: true,
+        updatedAt: now,
+      },
+    })
+    .returning();
+
+  if (actor.customerId) {
+    await db
+      .insert(notificationPreferences)
+      .values({
+        customerId: actor.customerId,
+        webPushEnabled: true,
+      })
+      .onConflictDoUpdate({
+        target: notificationPreferences.customerId,
+        set: { webPushEnabled: true, updatedAt: now },
+      });
+  }
+
+  return res.status(201).json({ subscription: saved });
+});
+
+portalRouter.delete('/push-subscriptions', requireAuth, async (req: AuthRequest, res) => {
+  const actor = req.actor!;
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : null;
+  if (endpoint) {
+    await db
+      .update(pushSubscriptions)
+      .set({ isActive: false, updatedAt: new Date() })
+      .where(
+        and(
+          eq(pushSubscriptions.endpoint, endpoint),
+          eq(pushSubscriptions.profileId, actor.profileId),
+        ),
+      );
+  } else {
+    await db
+      .update(pushSubscriptions)
+      .set({ isActive: false, updatedAt: new Date() })
+      .where(eq(pushSubscriptions.profileId, actor.profileId));
+  }
+  if (actor.customerId) {
+    await db
+      .update(notificationPreferences)
+      .set({ webPushEnabled: false, updatedAt: new Date() })
+      .where(eq(notificationPreferences.customerId, actor.customerId));
+  }
+  return res.json({ ok: true });
 });
 
 portalRouter.get('/orders/:orderId', requireAuth, async (req: AuthRequest, res) => {

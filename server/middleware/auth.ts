@@ -1,14 +1,16 @@
 import { NextFunction, Request, Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
-import { adminAuth } from '../../src/lib/firebase-admin.ts';
 import { db } from '../../src/db/index.ts';
 import { customers, employees, profiles, roles, userRoles } from '../../src/db/schema.ts';
 import { hasPermission, type RoleCode } from '../../src/utils/domainRules.ts';
 import { verifySessionToken } from '../utils/passwordAuth.ts';
+import { verifySupabaseAccessToken } from '../utils/supabaseAdmin.ts';
+
+export const SESSION_COOKIE_NAME = 'ghm_session';
 
 export interface AuthenticatedActor {
   profileId: string;
-  firebaseUid: string;
+  supabaseUserId: string | null;
   email: string | null;
   phone: string | null;
   fullName: string;
@@ -20,11 +22,69 @@ export interface AuthenticatedActor {
 
 export interface AuthRequest extends Request {
   actor?: AuthenticatedActor;
+  authSource?: 'cookie' | 'bearer';
 }
 
-const BOOTSTRAP_SUPER_ADMIN_EMAIL = (
-  process.env.SUPER_ADMIN_EMAIL || 'muhamadalabraz@gmail.com'
-).toLowerCase();
+export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  if (!cookieHeader) return {};
+  const result: Record<string, string> = {};
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+export function setSessionCookie(req: Request, res: Response, sessionToken: string) {
+  const isHttps =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production';
+
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${12 * 60 * 60}`,
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function clearSessionCookie(req: Request, res: Response) {
+  const isHttps =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production';
+
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function normalizeRoleAlias(code: string): RoleCode {
+  if (code === 'RESIDENT') return 'CUSTOMER';
+  if (code === 'STAFF') return 'RECEPTION';
+  return code as RoleCode;
+}
 
 export async function loadActorByProfileId(profileId: string): Promise<AuthenticatedActor | null> {
   const [profile] = await db.select().from(profiles).where(eq(profiles.id, profileId)).limit(1);
@@ -39,7 +99,7 @@ export async function loadActorByProfileId(profileId: string): Promise<Authentic
     .innerJoin(roles, eq(userRoles.roleId, roles.id))
     .where(eq(userRoles.profileId, profile.id));
 
-  const roleCodes = assignedRoleRows.map((r) => r.code as RoleCode);
+  const roleCodes = assignedRoleRows.map((r) => normalizeRoleAlias(r.code));
   if (roleCodes.length === 0) {
     roleCodes.push('CUSTOMER');
   }
@@ -56,7 +116,7 @@ export async function loadActorByProfileId(profileId: string): Promise<Authentic
 
   return {
     profileId: profile.id,
-    firebaseUid: profile.firebaseUid,
+    supabaseUserId: profile.supabaseUserId ?? null,
     email: profile.email,
     phone: profile.phone,
     fullName: profile.fullName,
@@ -67,125 +127,41 @@ export async function loadActorByProfileId(profileId: string): Promise<Authentic
   };
 }
 
-async function resolveProvisionedFirebaseActor(decoded: {
-  uid: string;
-  email?: string;
-  name?: string;
-  phone_number?: string;
-}): Promise<AuthenticatedActor> {
-  const email = decoded.email ? decoded.email.toLowerCase() : null;
-  const phone = decoded.phone_number ?? null;
-  const displayName = decoded.name || email?.split('@')[0] || phone || 'مدير النظام';
+export async function resolveProvisionedSupabaseActor(supabaseToken: string): Promise<AuthenticatedActor> {
+  const verifiedUser = await verifySupabaseAccessToken(supabaseToken);
 
-  // 1. Direct lookup by Firebase UID
+  // 1. Lookup by supabase_user_id
   let [profile] = await db
     .select()
     .from(profiles)
-    .where(eq(profiles.firebaseUid, decoded.uid))
+    .where(eq(profiles.supabaseUserId, verifiedUser.id))
     .limit(1);
 
-  // 2. Match pre-provisioned account by official email created by Admin
-  if (!profile && email) {
+  // 2. Match Admin-provisioned profile by verified official email and bind supabase_user_id
+  if (!profile && verifiedUser.email) {
     const [byEmail] = await db
       .select()
       .from(profiles)
-      .where(sql`lower(${profiles.email}) = ${email}`)
+      .where(sql`lower(${profiles.email}) = ${verifiedUser.email}`)
       .limit(1);
+
     if (byEmail) {
-      if (byEmail.firebaseUid.startsWith('pending:') || byEmail.firebaseUid.startsWith('local:')) {
+      if (!byEmail.supabaseUserId && verifiedUser.emailVerified) {
         const [linked] = await db
           .update(profiles)
-          .set({ firebaseUid: decoded.uid, updatedAt: new Date() })
+          .set({ supabaseUserId: verifiedUser.id, updatedAt: new Date() })
           .where(eq(profiles.id, byEmail.id))
           .returning();
         profile = linked;
-      } else {
+      } else if (byEmail.supabaseUserId === verifiedUser.id) {
         profile = byEmail;
       }
     }
   }
 
-  // 3. Match pre-provisioned account by verified phone number created by Admin
-  if (!profile && phone) {
-    const [byPhone] = await db
-      .select()
-      .from(profiles)
-      .where(eq(profiles.phone, phone))
-      .limit(1);
-    if (byPhone) {
-      if (byPhone.firebaseUid.startsWith('pending:') || byPhone.firebaseUid.startsWith('local:')) {
-        const [linked] = await db
-          .update(profiles)
-          .set({
-            firebaseUid: decoded.uid,
-            phoneVerified: true,
-            phoneVerificationMethod: 'sms_otp',
-            updatedAt: new Date(),
-          })
-          .where(eq(profiles.id, byPhone.id))
-          .returning();
-        profile = linked;
-      } else {
-        profile = byPhone;
-      }
-    }
-  }
-
-  // 4. ONLY allow automatic bootstrap for the designated SUPER_ADMIN_EMAIL.
-  // Regular apartment residents and staff CANNOT auto-register; Admin must create their accounts.
+  // Strictly no automatic self-registration and no email-only SUPER_ADMIN grant
   if (!profile) {
-    const isBootstrapSuperAdmin = email !== null && email === BOOTSTRAP_SUPER_ADMIN_EMAIL;
-    if (!isBootstrapSuperAdmin) {
-      throw new Error('ACCOUNT_NOT_PROVISIONED');
-    }
-
-    const [inserted] = await db
-      .insert(profiles)
-      .values({
-        firebaseUid: decoded.uid,
-        fullName: displayName,
-        email,
-        phone,
-        phoneVerified: Boolean(phone),
-        phoneVerificationMethod: phone ? 'sms_otp' : 'unverified',
-        accountType: 'ADMIN',
-        isActive: true,
-      })
-      .returning();
-
-    profile = inserted;
-
-    const [roleRow] = await db.select().from(roles).where(eq(roles.code, 'SUPER_ADMIN'));
-    if (roleRow) {
-      await db
-        .insert(userRoles)
-        .values({ profileId: profile.id, roleId: roleRow.id })
-        .onConflictDoNothing();
-    }
-
-    await db
-      .insert(employees)
-      .values({
-        profileId: profile.id,
-        employeeCode: `GHM-E-${profile.id.slice(0, 6).toUpperCase()}`,
-        jobTitle: 'المدير العام للنظام',
-        department: 'الإدارة العليا',
-        canCreateEmployees: true,
-        canCreateCustomers: true,
-        financialAccessScope: 'full',
-      })
-      .onConflictDoNothing();
-  }
-
-  // Ensure designated SUPER_ADMIN_EMAIL retains SUPER_ADMIN role even if profile existed prior to role seeding
-  if (email === BOOTSTRAP_SUPER_ADMIN_EMAIL) {
-    const [superRole] = await db.select().from(roles).where(eq(roles.code, 'SUPER_ADMIN'));
-    if (superRole) {
-      await db
-        .insert(userRoles)
-        .values({ profileId: profile.id, roleId: superRole.id })
-        .onConflictDoNothing();
-    }
+    throw new Error('ACCOUNT_NOT_PROVISIONED');
   }
 
   const actor = await loadActorByProfileId(profile.id);
@@ -193,8 +169,7 @@ async function resolveProvisionedFirebaseActor(decoded: {
   return actor;
 }
 
-async function authenticateBearerToken(token: string): Promise<AuthenticatedActor> {
-  // Check server-signed official email/password session token first
+async function authenticateTokenString(token: string): Promise<AuthenticatedActor> {
   if (token.startsWith('ghm_sess.')) {
     const verified = verifySessionToken(token);
     if (!verified) throw new Error('INVALID_TOKEN');
@@ -203,24 +178,64 @@ async function authenticateBearerToken(token: string): Promise<AuthenticatedActo
     return actor;
   }
 
-  // Otherwise verify Firebase ID token (Google / Firebase Auth)
-  const decoded = await adminAuth.verifyIdToken(token);
-  return resolveProvisionedFirebaseActor(decoded);
+  return resolveProvisionedSupabaseActor(token);
+}
+
+function extractRequestToken(req: Request): { token: string | null; source: 'cookie' | 'bearer' | null } {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer) return { token: bearer, source: 'bearer' };
+  }
+
+  const cookies = parseCookieHeader(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return { token: cookies[SESSION_COOKIE_NAME], source: 'cookie' };
+  }
+
+  return { token: null, source: null };
+}
+
+function passesCookieCsrfCheck(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+
+  const host = (req.headers.host || '').split(':')[0].toLowerCase();
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const originHost = new URL(origin).hostname.toLowerCase();
+      if (originHost === host || originHost === 'localhost' || originHost === '127.0.0.1') {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  const requestedWith = req.headers['x-requested-with'];
+  if (typeof requestedWith === 'string' && requestedWith.trim().length > 0) {
+    return true;
+  }
+
+  return !origin;
 }
 
 export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'غير مصرح: رمز المصادقة مفقود' });
+  const { token, source } = extractRequestToken(req);
+  if (!token || !source) {
+    return res.status(401).json({ error: 'غير مصرح: يرجى تسجيل الدخول أولاً' });
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    return res.status(401).json({ error: 'غير مصرح: رمز المصادقة فارغ' });
+  if (source === 'cookie' && !passesCookieCsrfCheck(req)) {
+    return res.status(403).json({ error: 'رفض أمني (CSRF): مصدر الطلب غير متطابق' });
   }
 
   try {
-    req.actor = await authenticateBearerToken(token);
+    req.actor = await authenticateTokenString(token);
+    req.authSource = source;
     return next();
   } catch (err: unknown) {
     if (err instanceof Error && err.message === 'ACCOUNT_DISABLED') {
@@ -233,23 +248,22 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
       });
     }
     const reason = err instanceof Error ? err.message : 'TOKEN_VERIFICATION_FAILED';
-    console.warn('Auth token verification rejected:', reason);
+    console.warn('Auth verification rejected:', reason);
     return res.status(401).json({ error: 'جلسة المصادقة غير صالحة أو منتهية' });
   }
 }
 
 export async function optionalAuth(req: AuthRequest, _res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const { token, source } = extractRequestToken(req);
+  if (!token || !source) {
     return next();
   }
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) return next();
 
   try {
-    req.actor = await authenticateBearerToken(token);
+    req.actor = await authenticateTokenString(token);
+    req.authSource = source;
   } catch {
-    // Ignore unauthenticated or unprovisioned optional auth on public booking
+    // Ignore invalid optional auth on public routes
   }
   return next();
 }

@@ -35,8 +35,10 @@ export const ConsentAndPermissionBanner: React.FC = () => {
       const token = await getIdToken();
       await fetch('/api/public/consent', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'ghayma-spa',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
@@ -140,18 +142,18 @@ export const ConsentAndPermissionBanner: React.FC = () => {
     setDismissed(true);
   };
 
-  if (dismissed || location.pathname.startsWith('/admin')) return null;
+  if (dismissed || location.pathname.startsWith('/admin') || location.pathname.startsWith('/book')) return null;
 
   return (
     <div
-      className="fixed bottom-4 inset-x-4 z-40 mx-auto max-w-4xl rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-xl backdrop-blur-md"
+      className="fixed bottom-3 inset-x-3 sm:bottom-4 sm:inset-x-4 z-40 mx-auto max-w-4xl rounded-2xl border border-slate-200 bg-white/95 p-3 sm:p-4 shadow-xl backdrop-blur-md"
       role="region"
       aria-label={t('إعدادات الكوكيز والإشعارات والموقع', 'Cookie, Notification & Location Consent')}
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-2.5 sm:gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <Cookie className="h-4 w-4 text-blue-600" />
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-900">
+            <Cookie className="h-4 w-4 text-blue-600 shrink-0" />
             <span>
               {t(
                 'تفعيل الكوكيز وإشعارات الطلب والموقع الجغرافي',
@@ -159,10 +161,10 @@ export const ConsentAndPermissionBanner: React.FC = () => {
               )}
             </span>
           </div>
-          <p className="text-xs leading-relaxed text-slate-600">
+          <p className="hidden sm:block text-xs leading-relaxed text-slate-600">
             {t(
-              'نستخدم الكوكيز وتنبيهات المتصفح وتحديد الموقع بدقة لإرسال إشعارات وصول المندوب وتحديث الوصل وتفعيل الدفع الإلكتروني بأمان.',
-              'Enable cookies, notifications, and GPS location for live courier updates, digital receipts, and verified e-payments.',
+              'نستخدم الكوكيز وتنبيهات المتصفح وتحديد الموقع بدقة لإرسال إشعارات وصول المندوب وتحديث الوصل الرقمي ومتابعة الطلبات بأمان.',
+              'Enable cookies, notifications, and GPS location for live courier updates, digital receipts, and accurate apartment pickup.',
             )}
           </p>
           {statusFeedback && (

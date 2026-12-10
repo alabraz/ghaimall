@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -9,16 +10,15 @@ import {
   Eye,
   FileWarning,
   HardDrive,
+  Inbox,
   Lock,
   MessageCircle,
   Play,
-  QrCode,
   RefreshCw,
   ScrollText,
   Send,
-  ShieldAlert,
+  ShieldCheck,
   Trash2,
-  X,
 } from 'lucide-react';
 import { PageTransition } from '../../components/MotionPrimitives.tsx';
 import { apiRequest } from '../../lib/apiClient.ts';
@@ -28,13 +28,7 @@ import {
   formatBaghdadDateTime,
   normalizePhoneDigits,
 } from '../../utils/domainRules.ts';
-import {
-  buildWhatsAppDispatchUrl,
-  disconnectWhatsAppQrSession,
-  loadWhatsAppQrSession,
-  markWhatsAppQrLinked,
-  type WhatsAppQrSessionState,
-} from '../../lib/whatsappSession.ts';
+import { buildClickToChatUrl } from '../../lib/whatsappSession.ts';
 
 interface OverviewPayload {
   permissions: {
@@ -46,6 +40,7 @@ interface OverviewPayload {
   };
   storageStatus: {
     s3Configured: boolean;
+    supabaseConfigured?: boolean;
     bucketName: string | null;
     modeLabel: string;
   };
@@ -119,6 +114,7 @@ interface OverviewPayload {
   messageLogs: Array<{
     id: string;
     direction: string;
+    recipientRole?: string | null;
     eventType: string | null;
     orderNumber: string | null;
     customerName: string | null;
@@ -144,7 +140,6 @@ export const AdminCommunicationMediaPage: React.FC = () => {
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState<'media' | 'whatsapp' | 'notifications' | 'logs'>('media');
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [showQrModal, setShowQrModal] = useState(false);
   const [revealedPhones, setRevealedPhones] = useState<Record<string, string>>({});
 
   // Settings form state
@@ -159,16 +154,9 @@ export const AdminCommunicationMediaPage: React.FC = () => {
   const [autoDeleteMediaEnabled, setAutoDeleteMediaEnabled] = useState(true);
   const [mediaRetentionHours, setMediaRetentionHours] = useState(48);
 
-  // Open Customer Chat helper state (Mode A)
+  // Quick Click-to-Chat manual helper state
   const [chatPhone, setChatPhone] = useState('0770');
   const [chatMessage, setChatMessage] = useState('مرحباً، طلبكم من مغسلة غيمة لوندري جاهز للتسليم.');
-  const [qrSession, setQrSession] = useState<WhatsAppQrSessionState>(() => loadWhatsAppQrSession());
-
-  useEffect(() => {
-    const syncQr = () => setQrSession(loadWhatsAppQrSession());
-    window.addEventListener('ghaima-wa-qr-updated', syncQr);
-    return () => window.removeEventListener('ghaima-wa-qr-updated', syncQr);
-  }, []);
 
   const { data, isLoading, error } = useQuery<OverviewPayload>({
     queryKey: ['admin-comm-media-overview'],
@@ -271,26 +259,21 @@ export const AdminCommunicationMediaPage: React.FC = () => {
     },
   });
 
-  const waMeHref = buildWhatsAppDispatchUrl({
-    phoneNumber: chatPhone,
-    message: chatMessage,
-    qrLinked: qrSession.linked,
-  });
+  const waMeHref = buildClickToChatUrl(chatPhone, chatMessage);
 
-  const logQrChatMutation = useMutation({
+  const logClickToChatMutation = useMutation({
     mutationFn: () =>
-      apiRequest('/api/whatsapp/send', {
+      apiRequest<{ warningAr: string }>('/api/whatsapp/click-to-chat', {
         method: 'POST',
         requireAuthToken: true,
         body: JSON.stringify({
           phoneNumber: chatPhone,
-          messageType: 'text',
-          channelMode: 'whatsapp_web_qr',
-          customText: chatMessage,
+          messagePreview: chatMessage,
+          requestedStatus: 'click_to_chat',
         }),
       }),
-    onSuccess: () => {
-      setFeedback(t('تم تسجيل الرسالة وإرسالها عبر جلسة واتساب ويب المربوطة', 'Logged and opened via linked WhatsApp Web'));
+    onSuccess: (res) => {
+      setFeedback(res.warningAr);
       void qc.invalidateQueries({ queryKey: ['admin-comm-media-overview'] });
     },
   });
@@ -344,7 +327,7 @@ export const AdminCommunicationMediaPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-semibold ${
-              data.storageStatus.s3Configured
+              (data.storageStatus.supabaseConfigured ?? data.storageStatus.s3Configured)
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                 : 'border-slate-200 bg-slate-100 text-slate-700'
             }`}
@@ -632,98 +615,58 @@ export const AdminCommunicationMediaPage: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 2: WHATSAPP CENTER (Strict Separation: Mode A Web QR vs Mode B Official Meta Cloud API) */}
+      {/* SECTION 2: OFFICIAL WHATSAPP CENTER & CLICK-TO-CHAT */}
       {activeTab === 'whatsapp' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          {/* Mode A: WhatsApp Web — QR Connection */}
+          {/* Official Inbox & Honest Manual Click-to-Chat */}
           <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="inline-block rounded-lg border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
-                    Mode A
-                  </span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold ${
-                      qrSession.linked
-                        ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
-                        : 'border border-amber-200 bg-amber-50 text-amber-800'
-                    }`}
-                  >
-                    {qrSession.linked ? t('مربوط عبر QR', 'QR Linked') : t('بانتظار ربط QR', 'Not Linked Yet')}
-                  </span>
-                </div>
+                <span className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>{t('القناة الرسمية + المحادثات', 'Official Inbox & Click-to-Chat')}</span>
+                </span>
                 <h2 className="mt-1.5 text-base font-bold text-slate-950">
-                  {t('WhatsApp Web — الربط عبر QR', 'WhatsApp Web — QR Connection')}
+                  {t('صندوق محادثات WhatsApp والمراسلة الفورية', 'Official WhatsApp Inbox & Manual Launch')}
                 </h2>
                 <p className="mt-1 text-xs text-slate-500">
                   {t(
-                    'اربط جهاز العمل مرة واحدة بمسح رمز QR لتفتح جميع محادثات العملاء وتُرسل الرسائل مباشرة من داخل النظام.',
-                    'Link this workstation once via QR so all customer chats launch directly into your connected session.',
+                    'ادخل لصندوق الوارد لإدارة ردود العملاء، أو افتح رابط wa.me مباشرة مع تسجيل الحالة كمحادثة يدوية دون ادعاء الإرسال التلقائي.',
+                    'Open the two-pane WhatsApp Inbox for customer threads or launch manual wa.me Click-to-Chat.',
                   )}
                 </p>
               </div>
-              <QrCode className="h-6 w-6 text-blue-600 shrink-0" />
-            </div>
-
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
-              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>
-                {t(
-                  'ملاحظة أمنية: هذا الوضع يفتح الجلسة الرسمية من المتصفح فقط (Linked Devices -> Link a Device -> Scan QR) ولا يصل إلى الكوكيز أو يستخدم مكتبات غير رسمية.',
-                  'Security Notice: Uses official browser WhatsApp Web session only; no unofficial scraping libraries.',
-                )}
-              </span>
+              <Inbox className="h-6 w-6 text-blue-600 shrink-0" />
             </div>
 
             <div className="flex flex-wrap gap-2.5">
-              <a
-                href="https://web.whatsapp.com"
-                target="_blank"
-                rel="noopener noreferrer"
+              <Link
+                to="/admin/whatsapp-inbox"
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
               >
-                <ExternalLink className="h-4 w-4" />
-                <span>{t('فتح شاشة QR على واتساب ويب', 'Open WhatsApp Web QR')}</span>
-              </a>
-
-              {qrSession.linked ? (
-                <button
-                  type="button"
-                  onClick={() => setQrSession(disconnectWhatsAppQrSession())}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
-                >
-                  <span>{t('إلغاء حالة الربط', 'Disconnect QR State')}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQrSession(markWhatsAppQrLinked());
-                    setFeedback(t('تم تأكيد ربط جلسة WhatsApp Web via QR داخل النظام', 'WhatsApp Web QR linked in system'));
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
-                >
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                  <span>{t('تأكيد إتمام مسح QR والربط', 'Confirm QR Linked')}</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setShowQrModal(true)}
+                <Inbox className="h-4 w-4" />
+                <span>{t('فتح صندوق محادثات WhatsApp', 'Open WhatsApp Inbox')}</span>
+              </Link>
+              <Link
+                to="/admin/whatsapp"
                 className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 hover:border-blue-600"
               >
-                <QrCode className="h-4 w-4 text-blue-600" />
-                <span>{t('تعليمات الربط', 'Instructions')}</span>
-              </button>
+                <MessageCircle className="h-4 w-4 text-blue-600" />
+                <span>{t('إدارة ربط Meta ووضع التعايش', 'Manage Meta & Coexistence')}</span>
+              </Link>
             </div>
 
-            {/* In-System Customer Chat Desk */}
+            {/* Honest Click-to-Chat Quick Desk */}
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
               <h3 className="text-xs font-bold text-slate-900">
-                {t('إرسال محادثة فورية للعميل وتوثيقها داخل النظام', 'In-System Customer Chat Dispatch')}
+                {t('فتح محادثة يدوية سريع (Click-to-Chat / wa.me)', 'Quick Manual Click-to-Chat (wa.me)')}
               </h3>
+              <p className="text-[11px] text-slate-500">
+                {t(
+                  'يسجَّل هذا الفتح في النظام بحالة click_to_chat ويستلزم ضغط الموظف على إرسال داخل تطبيق واتساب.',
+                  'Logged honestly as click_to_chat; requires manual confirmation inside WhatsApp.',
+                )}
+              </p>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <input
                   dir="ltr"
@@ -749,16 +692,12 @@ export const AdminCommunicationMediaPage: React.FC = () => {
                     setFeedback(t('أدخل رقم هاتف صحيح ونص رسالة أولاً', 'Enter valid phone and message'));
                     return;
                   }
-                  logQrChatMutation.mutate();
+                  logClickToChatMutation.mutate();
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
               >
-                <Send className="h-3.5 w-3.5" />
-                <span>
-                  {qrSession.linked
-                    ? t('إرسال عبر واتساب المربوط (QR)', 'Send via Linked WhatsApp (QR)')
-                    : t('فتح محادثة العميل عبر واتساب', 'Open Customer Chat')}
-                </span>
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{t('فتح محادثة العميل (wa.me)', 'Open Customer Chat (wa.me)')}</span>
               </a>
             </div>
           </div>
@@ -979,15 +918,26 @@ export const AdminCommunicationMediaPage: React.FC = () => {
                   data.messageLogs.map((m) => (
                     <tr key={m.id} className="border-b border-slate-100">
                       <td className="px-3 py-2.5">
-                        <span
-                          className={`inline-block rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
-                            m.direction === 'inbound'
-                              ? 'bg-emerald-50 text-emerald-800'
-                              : 'bg-blue-50 text-blue-800'
-                          }`}
-                        >
-                          {m.direction === 'inbound' ? t('وارد', 'INBOUND') : t('صادر', 'OUTBOUND')}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-block rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
+                              m.direction === 'inbound'
+                                ? 'bg-emerald-50 text-emerald-800'
+                                : 'bg-blue-50 text-blue-800'
+                            }`}
+                          >
+                            {m.direction === 'inbound' ? t('وارد', 'INBOUND') : t('صادر', 'OUTBOUND')}
+                          </span>
+                          {m.recipientRole === 'business' ? (
+                            <span className="inline-block rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              {t('الإدارة 07887771110', 'Business')}
+                            </span>
+                          ) : (
+                            <span className="inline-block rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {t('العميل', 'Customer')}
+                            </span>
+                          )}
+                        </div>
                         <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-900">
                           {m.orderNumber || m.customerName || '—'}
                         </p>
@@ -1035,72 +985,7 @@ export const AdminCommunicationMediaPage: React.FC = () => {
         </div>
       )}
 
-      {/* WhatsApp Web QR Connection Modal */}
-      {showQrModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-slate-950">
-                {t('خطوات ربط WhatsApp Web عبر رمز QR', 'Link WhatsApp Web via QR Code')}
-              </h3>
-              <button
-                type="button"
-                aria-label={t('إغلاق', 'Close')}
-                onClick={() => setShowQrModal(false)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <ol className="space-y-2.5 text-xs text-slate-700 list-decimal list-inside leading-relaxed">
-              <li>{t('افتح تطبيق WhatsApp على هاتف العمل المعتمد.', 'Open WhatsApp on the business mobile phone.')}</li>
-              <li>{t('انتقل إلى: الإعدادات > الأجهزة المرتبطة (Linked Devices).', 'Go to Linked Devices.')}</li>
-              <li>{t('اضغط على "ربط جهاز (Link a Device)".', 'Tap "Link a Device".')}</li>
-              <li>{t('افتح https://web.whatsapp.com من الزر أدناه وامسح رمز QR.', 'Open web.whatsapp.com below and scan the QR code.')}</li>
-            </ol>
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
-              {t(
-                'تنبيه: جلسة WhatsApp Web تعمل داخل متصفح الموظف فقط ولا توفر إرسالاً تلقائياً عبر الخادم — للإرسال التلقائي استخدم Meta Cloud API.',
-                'Note: WhatsApp Web runs strictly in your browser without server automation.',
-              )}
-            </div>
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowQrModal(false)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
-              >
-                {t('إغلاق', 'Close')}
-              </button>
-              <a
-                href="https://web.whatsapp.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>{t('فتح web.whatsapp.com', 'Open web.whatsapp.com')}</span>
-              </a>
-              <button
-                type="button"
-                onClick={() => {
-                  setQrSession(markWhatsAppQrLinked());
-                  setShowQrModal(false);
-                  setFeedback(t('تم تفعيل الربط عبر QR داخل النظام', 'QR session activated in system'));
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                <span>{t('تم مسح QR وتفعيل الربط', 'Confirm QR Linked')}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* End Message Logs */}
     </PageTransition>
   );
 };

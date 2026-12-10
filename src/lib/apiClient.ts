@@ -1,4 +1,4 @@
-import { auth } from './firebase.ts';
+import { supabase } from './supabase.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -10,67 +10,38 @@ export class ApiError extends Error {
   }
 }
 
-const SESSION_TOKEN_STORAGE_KEY = 'ghaima_session_token';
-
-function readStoredSessionToken(): string | null {
+export async function getActiveBearerToken(): Promise<string | null> {
+  if (!supabase) return null;
   try {
-    return typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY) : null;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? null;
   } catch {
     return null;
   }
-}
-
-let sessionBearerToken: string | null = readStoredSessionToken();
-
-export function setSessionBearerToken(token: string | null) {
-  sessionBearerToken = token;
-  try {
-    if (typeof window !== 'undefined') {
-      if (token) {
-        window.sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token);
-      } else {
-        window.sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
-      }
-    }
-  } catch {
-    // Ignore storage errors in restricted contexts
-  }
-}
-
-export function hasSessionBearerToken(): boolean {
-  return Boolean(sessionBearerToken);
-}
-
-export async function getActiveBearerToken(): Promise<string | null> {
-  if (sessionBearerToken) {
-    return sessionBearerToken;
-  }
-  const currentUser = auth.currentUser;
-  if (currentUser) {
-    return currentUser.getIdToken();
-  }
-  return null;
 }
 
 export async function apiRequest<T>(
   path: string,
   options: RequestInit & { requireAuthToken?: boolean } = {},
 ): Promise<T> {
-  const { requireAuthToken = false, headers: customHeaders, ...rest } = options;
+  const { requireAuthToken: _requireAuthToken = false, headers: customHeaders, ...rest } = options;
   const headers = new Headers(customHeaders);
 
   if (!headers.has('Content-Type') && rest.body && !(rest.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
+  headers.set('X-Requested-With', 'ghayma-spa');
 
   const token = await getActiveBearerToken();
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
-  } else if (requireAuthToken) {
-    throw new ApiError('يرجى تسجيل الدخول أولاً', 401);
   }
 
-  const response = await fetch(path, { ...rest, headers });
+  const response = await fetch(path, {
+    credentials: 'include',
+    ...rest,
+    headers,
+  });
   const contentType = response.headers.get('content-type') || '';
   const payload = contentType.includes('application/json')
     ? await response.json()

@@ -18,12 +18,19 @@ export function buildPgPoolConfig(
   options?: { preferAdminCredentials?: boolean; preferDirectUrl?: boolean },
 ): PgPoolResolvedConfig {
   const rawUrl = options?.preferDirectUrl
-    ? env.DIRECT_DATABASE_URL?.trim() || env.DATABASE_URL?.trim()
-    : env.DATABASE_URL?.trim();
+    ? env.SUPABASE_DIRECT_DATABASE_URL?.trim() ||
+      env.DIRECT_DATABASE_URL?.trim() ||
+      env.SUPABASE_DATABASE_URL?.trim() ||
+      env.DATABASE_URL?.trim()
+    : env.SUPABASE_DATABASE_URL?.trim() || env.DATABASE_URL?.trim();
 
+  const explicitlyDisabledSsl = Boolean(rawUrl && /[?&]sslmode=disable/i.test(rawUrl));
+  const looksLikeSupabase = Boolean(rawUrl && /supabase\.(co|com)/i.test(rawUrl));
   const sslEnabled =
-    env.SQL_SSL === 'true' ||
-    Boolean(rawUrl && /[?&]sslmode=(require|verify-full|verify-ca)/i.test(rawUrl));
+    !explicitlyDisabledSsl &&
+    (env.SQL_SSL === 'true' ||
+      looksLikeSupabase ||
+      Boolean(rawUrl && /[?&]sslmode=(require|verify-full|verify-ca)/i.test(rawUrl)));
 
   const ssl = sslEnabled
     ? { rejectUnauthorized: env.SQL_SSL_REJECT_UNAUTHORIZED === 'true' }

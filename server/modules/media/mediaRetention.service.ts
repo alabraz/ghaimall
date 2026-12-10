@@ -24,6 +24,7 @@ export interface RetentionPhotoRecord {
   id: string;
   orderId: string;
   storageProvider: string;
+  bucketName?: string | null;
   storagePath: string;
   objectKey: string | null;
   sizeBytes: number;
@@ -262,6 +263,7 @@ export const drizzleMediaRetentionRepo: MediaRetentionRepository = {
         id: orderPhotos.id,
         orderId: orderPhotos.orderId,
         storageProvider: orderPhotos.storageProvider,
+        bucketName: orderPhotos.bucketName,
         storagePath: orderPhotos.storagePath,
         objectKey: orderPhotos.objectKey,
         sizeBytes: orderPhotos.sizeBytes,
@@ -497,7 +499,7 @@ export async function processDueMediaDeletions(
 
       for (const photo of photos) {
         const key = photo.objectKey || photo.storagePath;
-        const provider = (photo.storageProvider === 's3' ? 's3' : 'local') as 's3' | 'local';
+        const provider = (photo.storageProvider === 'supabase' ? 'supabase' : 'local') as 'supabase' | 'local';
         try {
           // Reference-count check: never delete an underlying object still used by another active record
           const activeRefs = await repo.countActiveReferencesToObjectKey(key, photo.id);
@@ -517,7 +519,7 @@ export async function processDueMediaDeletions(
             continue;
           }
 
-          await storage.deleteObject({ provider, objectKey: key });
+          await storage.deleteObject({ provider, objectKey: key, bucketName: photo.bucketName ?? null });
           await repo.markPhotoDeleted(photo.id, now);
           await repo.writeDeletionLog({
             jobId: job.id,

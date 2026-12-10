@@ -1,99 +1,51 @@
 import React, { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bell, Globe, Menu, QrCode, X } from 'lucide-react';
+import { Archive, Bell, CheckCheck, Globe, Menu, QrCode, X } from 'lucide-react';
 import { BrandMark } from './BrandMark.tsx';
+import {
+  AnimatedDrawer,
+  AnimatedModal,
+  ToastBanner,
+} from './MotionPrimitives.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { QrCodeCanvas } from './QrCodeCanvas.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { useAuth } from '../lib/authContext.tsx';
 import { useSiteSettings } from '../lib/siteSettingsContext.tsx';
+import { useNotificationsFeed, type FeedNotificationItem } from '../lib/useNotificationsFeed.ts';
 import { GHAIMA_EASE } from '../lib/motion.ts';
-import { formatBaghdadDateTime } from '../utils/domainRules.ts';
-
-interface PublicNotifItem {
-  id: string;
-  titleAr: string;
-  titleEn: string;
-  bodyAr: string;
-  bodyEn: string;
-  isRead: boolean;
-  readAt?: string | null;
-  actionUrl?: string | null;
-  createdAt: string;
-}
+import {
+  formatBaghdadDateTime,
+  NOTIFICATION_TYPE_LABELS_AR,
+  NOTIFICATION_TYPE_LABELS_EN,
+  type NotificationType,
+} from '../utils/domainRules.ts';
 
 export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t, locale, toggleLocale } = useI18n();
-  const { actor, isStaff, getIdToken } = useAuth();
-  const { siteConfig, visitorKey } = useSiteSettings();
+  const { actor, isStaff } = useAuth();
+  const { siteConfig } = useSiteSettings();
   const location = useLocation();
   const navigate = useNavigate();
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showMarketingQr, setShowMarketingQr] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
-  const [notifs, setNotifs] = useState<PublicNotifItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
 
-  const loadNotifications = async () => {
-    try {
-      const token = await getIdToken();
-      const res = await fetch(`/api/public/notifications?visitorKey=${encodeURIComponent(visitorKey)}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setNotifs(data.notifications ?? []);
-        setUnreadCount(data.unreadCount ?? 0);
-      }
-    } catch {
-      // ignore offline
-    }
-  };
+  const {
+    notifications: notifs,
+    unreadCount,
+    freshToast,
+    dismissToast,
+    markRead,
+    markAllRead,
+    archiveNotification,
+  } = useNotificationsFeed(false);
 
-  useEffect(() => {
-    void loadNotifications();
-    const timer = window.setInterval(() => void loadNotifications(), 20000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actor?.profileId, visitorKey]);
-
-  const markNotifsRead = async () => {
-    try {
-      const token = await getIdToken();
-      await fetch('/api/public/notifications/read-all', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ visitorKey }),
-      });
-      setUnreadCount(0);
-      setNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleNotificationClick = async (n: PublicNotifItem) => {
+  const handleNotificationClick = async (n: FeedNotificationItem) => {
     if (!n.isRead) {
-      try {
-        const token = await getIdToken();
-        await fetch(`/api/public/notifications/${encodeURIComponent(n.id)}/read`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({ visitorKey }),
-        });
-        setNotifs((prev) => prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item)));
-        setUnreadCount((c) => Math.max(0, c - 1));
-      } catch {
-        // ignore
-      }
+      await markRead(n.id);
     }
     setShowNotifs(false);
     if (n.actionUrl) {
@@ -109,7 +61,21 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     setMobileOpen(false);
+    setShowNotifs(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (!showNotifs && !showMarketingQr && !mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowNotifs(false);
+        setShowMarketingQr(false);
+        setMobileOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showNotifs, showMarketingQr, mobileOpen]);
 
   const portalPath = actor ? (isStaff ? '/admin' : '/portal') : '/login';
   const portalLabel = actor
@@ -131,6 +97,21 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      {/* Live In-Site Toast Alert */}
+      <ToastBanner
+        open={Boolean(freshToast)}
+        title={freshToast ? (locale === 'ar' ? freshToast.titleAr : freshToast.titleEn) : ''}
+        body={freshToast ? (locale === 'ar' ? freshToast.bodyAr : freshToast.bodyEn) : undefined}
+        actionLabel={freshToast?.actionUrl ? t('عرض التفاصيل', 'View details') : undefined}
+        onAction={() => {
+          if (freshToast) {
+            void handleNotificationClick(freshToast);
+            dismissToast();
+          }
+        }}
+        onDismiss={dismissToast}
+      />
+
       {/* Strict 3-Zone Top Bar Contract */}
       <header
         className={`sticky top-0 z-40 transition-colors duration-200 ${
@@ -179,70 +160,122 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
               type="button"
               onClick={() => setShowNotifs((v) => !v)}
               aria-label={t('الإشعارات', 'Notifications')}
-              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:border-blue-600 hover:text-blue-700"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:border-blue-600 hover:text-blue-700 transition-colors"
             >
               <Bell className="h-4 w-4" />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -end-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                <span className="absolute -top-1 -end-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white tabular-nums">
                   {unreadCount}
                 </span>
               )}
             </button>
-            {showNotifs && (
-              <div className="absolute top-12 end-0 z-50 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2 text-xs font-bold text-slate-900">
-                  <span>{t('إشعارات غيمة لوندري', 'Ghayma Alerts')}</span>
-                  <div className="flex items-center gap-2">
-                    {unreadCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => void markNotifsRead()}
-                        className="text-[11px] font-semibold text-blue-700 hover:underline"
-                      >
-                        {t('قراءة الكل', 'Mark all read')}
-                      </button>
-                    )}
+
+            <AnimatedDrawer
+              open={showNotifs}
+              className="absolute top-12 end-0 z-50 w-84 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 text-xs font-bold text-slate-900">
+                <span>
+                  {t('مركز الإشعارات', 'Notifications Center')}{' '}
+                  {unreadCount > 0 ? `(${unreadCount})` : ''}
+                </span>
+                <div className="flex items-center gap-2">
+                  {unreadCount > 0 && (
                     <button
                       type="button"
-                      aria-label={t('إغلاق الإشعارات', 'Close alerts')}
-                      onClick={() => setShowNotifs(false)}
-                      className="text-slate-400 hover:text-slate-700"
+                      onClick={() => void markAllRead()}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <CheckCheck className="h-3.5 w-3.5" />
+                      <span>{t('قراءة الكل', 'Read all')}</span>
                     </button>
-                  </div>
-                </div>
-                <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
-                  {notifs.length === 0 ? (
-                    <p className="py-4 text-center text-xs text-slate-500">
-                      {t('لا توجد إشعارات جديدة حالياً', 'No notifications yet')}
-                    </p>
-                  ) : (
-                    notifs.map((n) => (
-                      <button
-                        key={n.id}
-                        type="button"
-                        onClick={() => void handleNotificationClick(n)}
-                        className={`w-full text-start rounded-xl border p-2.5 text-xs transition-colors ${
-                          n.isRead
-                            ? 'border-slate-100 bg-slate-50 text-slate-700'
-                            : 'border-blue-200 bg-blue-50/70 text-slate-950 hover:bg-blue-50'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="font-bold text-slate-900">{locale === 'ar' ? n.titleAr : n.titleEn}</p>
-                          {!n.isRead && <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" />}
-                        </div>
-                        <p className="mt-0.5 text-slate-600 leading-relaxed">{locale === 'ar' ? n.bodyAr : n.bodyEn}</p>
-                        <p className="mt-1 font-mono text-[10px] text-slate-400">
-                          {formatBaghdadDateTime(n.createdAt, locale)}
-                        </p>
-                      </button>
-                    ))
                   )}
+                  <button
+                    type="button"
+                    aria-label={t('إغلاق الإشعارات', 'Close alerts')}
+                    onClick={() => setShowNotifs(false)}
+                    className="rounded-lg p-0.5 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
-            )}
+
+              <div className="mt-2.5 max-h-72 space-y-2 overflow-y-auto">
+                {notifs.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-500">
+                    {t('لا توجد إشعارات جديدة حالياً', 'No notifications yet')}
+                  </p>
+                ) : (
+                  notifs.map((n) => {
+                    const typeKey = (n.notificationType || 'ORDER_UPDATE') as NotificationType;
+                    const typeLabel =
+                      locale === 'ar'
+                        ? NOTIFICATION_TYPE_LABELS_AR[typeKey] || 'إشعار'
+                        : NOTIFICATION_TYPE_LABELS_EN[typeKey] || 'Alert';
+                    return (
+                      <div
+                        key={n.id}
+                        className={`rounded-xl border p-2.5 text-xs transition-colors ${
+                          n.isRead
+                            ? 'border-slate-100 bg-slate-50/70 text-slate-700'
+                            : 'border-blue-200 bg-blue-50/60 text-slate-950'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleNotificationClick(n)}
+                            className="flex-1 text-start"
+                          >
+                            <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
+                              <span className="font-semibold text-blue-700">{typeLabel}</span>
+                              {n.priority === 'urgent' && (
+                                <span className="font-bold text-rose-600">· {t('عاجل', 'Urgent')}</span>
+                              )}
+                              {!n.isRead && (
+                                <span className="ms-auto h-2 w-2 rounded-full bg-blue-600 shrink-0" />
+                              )}
+                            </div>
+                            <p className="mt-0.5 font-bold text-slate-950">
+                              {locale === 'ar' ? n.titleAr : n.titleEn}
+                            </p>
+                            <p className="mt-0.5 text-slate-600 leading-relaxed line-clamp-2">
+                              {locale === 'ar' ? n.bodyAr : n.bodyEn}
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            title={t('أرشفة', 'Archive')}
+                            aria-label={t('أرشفة الإشعار', 'Archive notification')}
+                            onClick={() => void archiveNotification(n.id)}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700 shrink-0"
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <p className="mt-1 font-mono text-[10px] text-slate-400 tabular-nums">
+                          {formatBaghdadDateTime(n.createdAt, locale)}
+                        </p>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {actor && !isStaff && (
+                <div className="mt-2.5 border-t border-slate-100 pt-2 text-center">
+                  <Link
+                    to="/portal?tab=notifications"
+                    onClick={() => setShowNotifs(false)}
+                    className="text-xs font-semibold text-blue-700 hover:underline"
+                  >
+                    {t('فتح مركز الإشعارات الكامل وإعدادات التنبيه', 'Open full notifications center & Push settings')}
+                  </Link>
+                </div>
+              )}
+            </AnimatedDrawer>
+
             <Link
               to="/book"
               className="inline-flex items-center justify-center rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
@@ -376,40 +409,26 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
       </footer>
 
       {/* Marketing QR Modal */}
-      {showMarketingQr && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <span className="font-semibold text-slate-900">
-                {t('QR الحجز التسويقي — غيمة لوندري', 'Ghayma Quick Booking QR')}
-              </span>
-              <button
-                type="button"
-                aria-label={t('إغلاق', 'Close')}
-                onClick={() => setShowMarketingQr(false)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-5 flex flex-col items-center gap-3">
-              <BrandMark compact />
-              <QrCodeCanvas value={bookingUrl} size={180} />
-              <p className="text-xs text-slate-600">
-                {t(
-                  'امسح الرمز للوصول المباشر إلى صفحة الحجز لمجمع دار السلام',
-                  'Scan to open direct booking for Dar Al-Salam Complex',
-                )}
-              </p>
-              <p dir="ltr" className="font-mono text-xs text-slate-500 tabular-nums">+964 770 000 0000</p>
-            </div>
-          </div>
+      <AnimatedModal
+        open={showMarketingQr}
+        onClose={() => setShowMarketingQr(false)}
+        title={t('QR الحجز التسويقي — غيمة لوندري', 'Ghayma Quick Booking QR')}
+        maxWidthClass="max-w-sm"
+      >
+        <div className="flex flex-col items-center gap-3 text-center">
+          <BrandMark compact />
+          <QrCodeCanvas value={bookingUrl} size={180} />
+          <p className="text-xs text-slate-600">
+            {t(
+              'امسح الرمز للوصول المباشر إلى صفحة الحجز لمجمع دار السلام',
+              'Scan to open direct booking for Dar Al-Salam Complex',
+            )}
+          </p>
+          <p dir="ltr" className="font-mono text-xs text-slate-500 tabular-nums">
+            {siteConfig.supportPhone}
+          </p>
         </div>
-      )}
+      </AnimatedModal>
     </div>
   );
 };

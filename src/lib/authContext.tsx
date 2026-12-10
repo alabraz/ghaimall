@@ -1,17 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, signOut } from './firebase.ts';
-import {
-  apiRequest,
-  getActiveBearerToken,
-  hasSessionBearerToken,
-  setSessionBearerToken,
-} from './apiClient.ts';
+import { apiRequest, getActiveBearerToken } from './apiClient.ts';
+import { isSupabaseClientConfigured, supabase } from './supabase.ts';
 import type { RoleCode } from '../utils/domainRules.ts';
 
 export interface ActorSummary {
   profileId: string;
-  firebaseUid: string;
+  supabaseUserId: string | null;
   email: string | null;
   phone: string | null;
   fullName: string;
@@ -22,10 +16,10 @@ export interface ActorSummary {
 }
 
 interface AuthContextValue {
-  firebaseUser: User | null;
   actor: ActorSummary | null;
   loading: boolean;
   error: string | null;
+  isSupabaseAuthEnabled: boolean;
   loginWithOfficialCredentials: (email: string, password: string) => Promise<ActorSummary>;
   refreshProfile: () => Promise<void>;
   getIdToken: () => Promise<string | null>;
@@ -47,27 +41,16 @@ const STAFF_ROLES: RoleCode[] = [
 ];
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [actor, setActor] = useState<ActorSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadBackendActor = useCallback(async (user: User | null) => {
-    if (!user && !hasSessionBearerToken()) {
-      setActor(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-
+  const loadBackendActor = useCallback(async () => {
     try {
-      const data = await apiRequest<{ actor: ActorSummary }>('/api/portal/me', {
-        requireAuthToken: true,
-      });
-      setActor(data.actor);
+      const data = await apiRequest<{ actor: ActorSummary | null }>('/api/auth/me');
+      setActor(data.actor ?? null);
       setError(null);
     } catch (err) {
-      setSessionBearerToken(null);
       setActor(null);
       setError(err instanceof Error ? err.message : 'تعذر مزامنة الحساب');
     } finally {
@@ -76,39 +59,105 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      if (user) {
-        setSessionBearerToken(null);
+    let active = true;
+
+    const bootstrap = async () => {
+      if (supabase) {
+        try {
+          const { data } = await supabase.auth.getSession();
+          const accessToken = data.session?.access_token;
+          if (accessToken && active) {
+            const exchanged = await apiRequest<{ actor: ActorSummary }>('/api/auth/session', {
+              method: 'POST',
+              body: JSON.stringify({ accessToken }),
+            });
+            if (active) {
+              setActor(exchanged.actor);
+              setError(null);
+              setLoading(false);
+              return;
+            }
+          }
+        } catch (err) {
+          if (active) {
+            setError(err instanceof Error ? err.message : 'تعذر مزامنة جلسة Supabase');
+          }
+        }
       }
-      setLoading(true);
-      void loadBackendActor(user);
+      if (active) {
+        await loadBackendActor();
+      }
+    };
+
+    void bootstrap();
+
+    if (!supabase) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!active) return;
+      if (event === 'SIGNED_IN' && session?.access_token) {
+        try {
+          const exchanged = await apiRequest<{ actor: ActorSummary }>('/api/auth/session', {
+            method: 'POST',
+            body: JSON.stringify({ accessToken: session.access_token }),
+          });
+          if (active) {
+            setActor(exchanged.actor);
+            setError(null);
+            setLoading(false);
+          }
+        } catch (err) {
+          if (active) {
+            setActor(null);
+            setError(err instanceof Error ? err.message : 'الحساب غير مسجل لدى الإدارة');
+            setLoading(false);
+          }
+        }
+      } else if (event === 'SIGNED_OUT') {
+        if (active) {
+          setActor(null);
+          setLoading(false);
+        }
+      }
     });
-    return unsubscribe;
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
   }, [loadBackendActor]);
 
   const loginWithOfficialCredentials = useCallback(async (email: string, password: string) => {
     setError(null);
-    const data = await apiRequest<{ token: string; actor: ActorSummary }>('/api/auth/login', {
+    const data = await apiRequest<{ actor: ActorSummary }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email: email.trim(), password }),
     });
-    setSessionBearerToken(data.token);
     setActor(data.actor);
     setLoading(false);
     return data.actor;
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    await loadBackendActor(auth.currentUser);
+    await loadBackendActor();
   }, [loadBackendActor]);
 
   const logout = useCallback(async () => {
-    setSessionBearerToken(null);
     try {
-      await signOut(auth);
+      await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
-      // Ignore if signed in purely with official email session
+      // ignore network issue on logout
+    }
+    if (supabase) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // ignore
+      }
     }
     setActor(null);
     setError(null);
@@ -119,10 +168,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   return (
     <AuthContext.Provider
       value={{
-        firebaseUser,
         actor,
         loading,
         error,
+        isSupabaseAuthEnabled: isSupabaseClientConfigured,
         loginWithOfficialCredentials,
         refreshProfile,
         getIdToken: getActiveBearerToken,

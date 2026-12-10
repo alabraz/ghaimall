@@ -1,15 +1,20 @@
 import React, { useState } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
+  AlarmClock,
+  Bell,
   Building2,
   ClipboardList,
   Globe,
+  Image as ImageIcon,
+  Inbox,
   LayoutDashboard,
   LogOut,
   Menu,
   MessageCircle,
   Radio,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Truck,
   Users,
@@ -71,10 +76,28 @@ export const AdminLayout: React.FC = () => {
       visible: hasPermission(roles, 'services.read'),
     },
     {
+      to: '/admin/media-library',
+      label: t('الأصول البصرية وNano Banana', 'Visual Assets Studio'),
+      icon: ImageIcon,
+      visible: hasPermission(roles, 'services.read'),
+    },
+    {
       to: '/admin/finance',
       label: t('المالية والمحاسبة', 'Finance & Ledger'),
       icon: Wallet,
       visible: hasPermission(roles, 'finance.read') || hasPermission(roles, 'finance.collect'),
+    },
+    {
+      to: '/admin/notifications',
+      label: t('إشعارات العملاء', 'Customer Notifications'),
+      icon: Bell,
+      visible: hasPermission(roles, 'notifications.read'),
+    },
+    {
+      to: '/admin/reminders',
+      label: t('التذكيرات المجدولة', 'Customer Reminders'),
+      icon: AlarmClock,
+      visible: hasPermission(roles, 'notifications.read'),
     },
     {
       to: '/admin/comm-media',
@@ -86,10 +109,22 @@ export const AdminLayout: React.FC = () => {
         hasPermission(roles, 'notifications.read'),
     },
     {
+      to: '/admin/whatsapp-inbox',
+      label: t('محادثات WhatsApp', 'WhatsApp Inbox'),
+      icon: Inbox,
+      visible: hasPermission(roles, 'whatsapp.read'),
+    },
+    {
       to: '/admin/whatsapp',
       label: t('WhatsApp والإعدادات', 'WhatsApp & Settings'),
       icon: MessageCircle,
       visible: hasPermission(roles, 'whatsapp.read'),
+    },
+    {
+      to: '/admin/app-settings',
+      label: t('إعدادات التطبيق PWA', 'App Settings (PWA)'),
+      icon: Smartphone,
+      visible: hasPermission(roles, 'pwa.manage') || roles.includes('ADMIN'),
     },
     {
       to: '/admin/users',
@@ -219,7 +254,7 @@ export const AdminLayout: React.FC = () => {
             </span>
           </div>
           <span className="hidden text-xs text-slate-500 sm:inline">
-            {t('التشغيل التقني: ABRAZ+', 'Engineered by ABRAZ+')}
+            {t('مجمع دار السلام — بغداد', 'Dar Al-Salam Complex — Baghdad')}
           </span>
         </header>
 

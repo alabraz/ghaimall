@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import React, { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Archive,
   Award,
   Bell,
+  BellOff,
+  BellRing,
   Building2,
   Camera,
   CheckCheck,
@@ -16,21 +19,34 @@ import {
   Truck,
   Zap,
 } from 'lucide-react';
-import { PageTransition } from '../../components/MotionPrimitives.tsx';
+import { PageTransition, StepTransition } from '../../components/MotionPrimitives.tsx';
 import { AuthImage } from '../../components/AuthImage.tsx';
 import { InvoicePrintModal } from '../../components/InvoicePrintModal.tsx';
+import { PWAInstallButton } from '../../components/PWAInstallButton.tsx';
 import { QrCodeCanvas } from '../../components/QrCodeCanvas.tsx';
+import { usePWAInstall } from '../../hooks/usePWAInstall.ts';
 import { apiRequest } from '../../lib/apiClient.ts';
 import { useAuth } from '../../lib/authContext.tsx';
 import { useI18n } from '../../lib/i18n.tsx';
+import {
+  fetchServerPushConfig,
+  getPushCapabilityState,
+  subscribeToBrowserPush,
+  unsubscribeFromBrowserPush,
+  type PushCapabilityState,
+  type ServerPushConfig,
+} from '../../lib/webPushClient.ts';
 import {
   calculateLoyaltyPointsEarned,
   formatBaghdadDateTime,
   formatIqd,
   getLoyaltyTierInfo,
   getPickupCourierMessage,
+  NOTIFICATION_TYPE_LABELS_AR,
+  NOTIFICATION_TYPE_LABELS_EN,
   ORDER_STATUS_LABELS_AR,
   ORDER_STATUS_LABELS_EN,
+  type NotificationType,
   type OrderStatus,
 } from '../../utils/domainRules.ts';
 
@@ -62,6 +78,24 @@ interface PortalOrderRow {
     unitPriceIqd: number;
     lineTotalIqd: number;
   }>;
+}
+
+interface PortalNotificationRow {
+  id: string;
+  orderId?: string | null;
+  notificationType?: string | null;
+  priority?: string | null;
+  titleAr: string;
+  titleEn: string;
+  bodyAr: string;
+  bodyEn: string;
+  channel: string;
+  deliveryStatus: string;
+  isRead: boolean;
+  readAt?: string | null;
+  isArchived?: boolean;
+  actionUrl?: string | null;
+  createdAt: string;
 }
 
 interface PortalPayload {
@@ -119,38 +153,107 @@ interface PortalPayload {
     damageNotes: string | null;
     createdAt: string;
   }>;
-  notifications?: Array<{
-    id: string;
-    titleAr: string;
-    titleEn: string;
-    bodyAr: string;
-    bodyEn: string;
-    isRead: boolean;
-    readAt?: string | null;
-    actionUrl?: string | null;
-    createdAt: string;
-  }>;
+  notifications?: PortalNotificationRow[];
 }
+
+interface PortalPrefsPayload {
+  preferences: {
+    inAppEnabled: boolean;
+    webPushEnabled: boolean;
+    whatsappEnabled: boolean;
+    smsEnabled: boolean;
+    marketingOptIn: boolean;
+  };
+  pushConfig: ServerPushConfig;
+  hasActivePushSubscription: boolean;
+}
+
+type PortalTab = 'orders' | 'notifications' | 'invoices' | 'loyalty' | 'residence';
 
 export const CustomerPortalPage: React.FC = () => {
   const { t, locale } = useI18n();
-  const { logout, isStaff } = useAuth();
+  const { logout, isStaff, getIdToken } = useAuth();
   const qc = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'orders' | 'invoices' | 'loyalty' | 'residence'>('orders');
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const initialTab = ((): PortalTab => {
+    const q = searchParams.get('tab');
+    if (q === 'notifications' || q === 'invoices' || q === 'loyalty' || q === 'residence') {
+      return q;
+    }
+    return 'orders';
+  })();
+
+  const [activeTab, setActiveTab] = useState<PortalTab>(initialTab);
+  const [notifFilter, setNotifFilter] = useState<'ALL' | 'UNREAD' | 'READ' | 'ARCHIVED'>('ALL');
   const [redeemPoints, setRedeemPoints] = useState(10);
   const [redeemFeedback, setRedeemFeedback] = useState<string | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<PortalOrderRow | null>(null);
+  const [pushState, setPushState] = useState<PushCapabilityState | null>(null);
+  const [serverPush, setServerPush] = useState<ServerPushConfig>({ configured: false, vapidPublicKey: null });
+  const [pushFeedback, setPushFeedback] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const { isInstalled: pwaInstalled, requiresHomeScreenForPush } = usePWAInstall();
+
+  useEffect(() => {
+    const q = searchParams.get('tab');
+    if (
+      q === 'orders' ||
+      q === 'notifications' ||
+      q === 'invoices' ||
+      q === 'loyalty' ||
+      q === 'residence'
+    ) {
+      setActiveTab(q);
+    }
+  }, [searchParams]);
+
+  const selectTab = (next: PortalTab) => {
+    setActiveTab(next);
+    setSearchParams(next === 'orders' ? {} : { tab: next }, { replace: true });
+  };
+
+  useEffect(() => {
+    void getPushCapabilityState().then(setPushState);
+    void fetchServerPushConfig().then(setServerPush);
+  }, []);
 
   const { data, isLoading, error } = useQuery<PortalPayload>({
     queryKey: ['portal-me'],
     queryFn: () => apiRequest<PortalPayload>('/api/portal/me', { requireAuthToken: true }),
-    refetchInterval: 20_000,
+    refetchInterval: 15_000,
+  });
+
+  const { data: notifListData } = useQuery<{
+    notifications: PortalNotificationRow[];
+    unreadCount: number;
+  }>({
+    queryKey: ['portal-notifications-tab', notifFilter],
+    queryFn: () =>
+      apiRequest(`/api/portal/notifications?status=${notifFilter}`, {
+        requireAuthToken: true,
+      }),
+    enabled: activeTab === 'notifications',
+    refetchInterval: 12_000,
+  });
+
+  const { data: prefsData } = useQuery<PortalPrefsPayload>({
+    queryKey: ['portal-notif-prefs'],
+    queryFn: () =>
+      apiRequest<PortalPrefsPayload>('/api/portal/notification-preferences', {
+        requireAuthToken: true,
+      }),
+    enabled: activeTab === 'notifications',
   });
 
   const markNotifsReadMutation = useMutation({
     mutationFn: () =>
       apiRequest('/api/portal/notifications/read-all', { method: 'POST', requireAuthToken: true }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['portal-me'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['portal-me'] });
+      void qc.invalidateQueries({ queryKey: ['portal-notifications-tab'] });
+      void qc.invalidateQueries({ queryKey: ['public-notifications'] });
+    },
   });
 
   const markSingleNotifReadMutation = useMutation({
@@ -159,7 +262,41 @@ export const CustomerPortalPage: React.FC = () => {
         method: 'POST',
         requireAuthToken: true,
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['portal-me'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['portal-me'] });
+      void qc.invalidateQueries({ queryKey: ['portal-notifications-tab'] });
+      void qc.invalidateQueries({ queryKey: ['public-notifications'] });
+    },
+  });
+
+  const archiveNotifMutation = useMutation({
+    mutationFn: (notificationId: string) =>
+      apiRequest(`/api/portal/notifications/${notificationId}/archive`, {
+        method: 'POST',
+        requireAuthToken: true,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['portal-me'] });
+      void qc.invalidateQueries({ queryKey: ['portal-notifications-tab'] });
+      void qc.invalidateQueries({ queryKey: ['public-notifications'] });
+    },
+  });
+
+  const savePrefsMutation = useMutation({
+    mutationFn: (patch: {
+      inAppEnabled?: boolean;
+      webPushEnabled?: boolean;
+      whatsappEnabled?: boolean;
+      marketingOptIn?: boolean;
+    }) =>
+      apiRequest('/api/portal/notification-preferences', {
+        method: 'PUT',
+        requireAuthToken: true,
+        body: JSON.stringify(patch),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['portal-notif-prefs'] });
+    },
   });
 
   const redeemMutation = useMutation({
@@ -183,6 +320,26 @@ export const CustomerPortalPage: React.FC = () => {
     },
   });
 
+  const handleEnableWebPush = async () => {
+    setPushBusy(true);
+    setPushFeedback(null);
+    const result = await subscribeToBrowserPush(getIdToken);
+    setPushFeedback(result.message);
+    setPushState(await getPushCapabilityState());
+    void qc.invalidateQueries({ queryKey: ['portal-notif-prefs'] });
+    setPushBusy(false);
+  };
+
+  const handleDisableWebPush = async () => {
+    setPushBusy(true);
+    setPushFeedback(null);
+    await unsubscribeFromBrowserPush(getIdToken);
+    setPushFeedback(t('تم إيقاف اشتراك إشعارات المتصفح على هذا الجهاز.', 'Browser Web Push disabled on this device.'));
+    setPushState(await getPushCapabilityState());
+    void qc.invalidateQueries({ queryKey: ['portal-notif-prefs'] });
+    setPushBusy(false);
+  };
+
   if (isLoading) {
     return (
       <div className="mx-auto max-w-5xl px-4 py-14 sm:px-6">
@@ -205,6 +362,8 @@ export const CustomerPortalPage: React.FC = () => {
   const loyaltyTier = data.loyaltySummary?.tier ?? getLoyaltyTierInfo(loyaltyBalance);
   const earnedTotal = data.loyaltySummary?.earnedTotal ?? 0;
   const redeemedTotal = data.loyaltySummary?.redeemedTotal ?? 0;
+  const unreadNotifsCount = (data.notifications ?? []).filter((n) => !n.isRead).length;
+  const activeNotifsList = notifListData?.notifications ?? data.notifications ?? [];
 
   return (
     <PageTransition className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
@@ -242,6 +401,8 @@ export const CustomerPortalPage: React.FC = () => {
             </Link>
           )}
 
+          <PWAInstallButton variant="compact" showInstalledBadge />
+
           <Link
             to="/book"
             className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
@@ -261,69 +422,33 @@ export const CustomerPortalPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Live Customer Notifications */}
-      {data.notifications && data.notifications.length > 0 && (
-        <div className="mt-5 rounded-2xl border border-blue-200 bg-blue-50/60 p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-blue-900">
-              <Bell className="h-4 w-4 text-blue-600" />
-              <span>
-                {t('إشعارات الطلبات والمندوب', 'Live Order & Courier Notifications')} (
-                {data.notifications.filter((n) => !n.isRead).length} {t('جديد', 'unread')})
-              </span>
-            </div>
-            {data.notifications.some((n) => !n.isRead) && (
-              <button
-                type="button"
-                onClick={() => markNotifsReadMutation.mutate()}
-                className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 border border-blue-200 hover:bg-blue-100"
-              >
-                <CheckCheck className="h-3.5 w-3.5" />
-                <span>{t('تحديد كمقروء', 'Mark Read')}</span>
-              </button>
-            )}
+      {/* Quick Unread Alert Strip on non-notifications tabs */}
+      {activeTab !== 'notifications' && unreadNotifsCount > 0 && (
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 font-bold text-blue-900">
+            <BellRing className="h-4 w-4 text-blue-600" />
+            <span>
+              {t(
+                `لديك ${unreadNotifsCount} إشعارات غير مقروءة حول طلباتك والتنبيهات`,
+                `You have ${unreadNotifsCount} unread notifications`,
+              )}
+            </span>
           </div>
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {data.notifications.slice(0, 6).map((n) => (
-              <div
-                key={n.id}
-                className={`rounded-xl border px-3 py-2.5 text-xs ${
-                  n.isRead ? 'border-slate-200 bg-white text-slate-700' : 'border-blue-300 bg-white text-slate-900 font-medium'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <p className="font-bold text-slate-950">{locale === 'ar' ? n.titleAr : n.titleEn}</p>
-                  {!n.isRead ? (
-                    <button
-                      type="button"
-                      onClick={() => markSingleNotifReadMutation.mutate(n.id)}
-                      className="text-[11px] font-semibold text-blue-700 hover:underline shrink-0"
-                    >
-                      {t('تحديد كمقروء', 'Mark Read')}
-                    </button>
-                  ) : (
-                    <span className="text-[10px] text-emerald-700 font-semibold shrink-0">
-                      {t('مقروء', 'Read')}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-slate-600">{locale === 'ar' ? n.bodyAr : n.bodyEn}</p>
-                <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
-                  <span>{formatBaghdadDateTime(n.createdAt, locale)}</span>
-                  {n.actionUrl && (
-                    <Link
-                      to={n.actionUrl}
-                      onClick={() => {
-                        if (!n.isRead) markSingleNotifReadMutation.mutate(n.id);
-                      }}
-                      className="font-semibold text-blue-700 hover:underline"
-                    >
-                      {t('متابعة الطلب ←', 'Track Order →')}
-                    </Link>
-                  )}
-                </div>
-              </div>
-            ))}
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => selectTab('notifications')}
+              className="font-semibold text-blue-700 hover:underline"
+            >
+              {t('فتح مركز الإشعارات', 'Open Notifications Center')}
+            </button>
+            <button
+              type="button"
+              onClick={() => markNotifsReadMutation.mutate()}
+              className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              {t('تحديد الكل كمقروء', 'Mark All Read')}
+            </button>
           </div>
         </div>
       )}
@@ -332,6 +457,11 @@ export const CustomerPortalPage: React.FC = () => {
       <div className="mt-6 flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {[
           { id: 'orders', label: t('طلباتي والوصل والصور', 'Orders, Receipts & Photos'), icon: Package },
+          {
+            id: 'notifications',
+            label: `${t('الإشعارات والتنبيهات', 'Notifications')}${unreadNotifsCount > 0 ? ` (${unreadNotifsCount})` : ''}`,
+            icon: Bell,
+          },
           { id: 'invoices', label: t('الفواتير والإيصالات', 'Invoices & Receipts'), icon: FileSpreadsheet },
           { id: 'loyalty', label: t('نقاط الولاء والمكافآت', 'Loyalty & Rewards'), icon: Award },
           { id: 'residence', label: t('شقتي في دار السلام', 'My Apartment'), icon: Building2 },
@@ -342,7 +472,7 @@ export const CustomerPortalPage: React.FC = () => {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id as typeof activeTab)}
+              onClick={() => selectTab(tab.id as PortalTab)}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
                 active
                   ? 'bg-slate-900 text-white'
@@ -356,8 +486,8 @@ export const CustomerPortalPage: React.FC = () => {
         })}
       </div>
 
-      {/* Content */}
-      <div className="mt-6">
+      {/* Tab Content */}
+      <StepTransition stepKey={activeTab} className="mt-6">
         {activeTab === 'orders' && (
           <div className="space-y-4">
             {data.orders.length === 0 ? (
@@ -384,29 +514,17 @@ export const CustomerPortalPage: React.FC = () => {
                           <span className="font-mono font-bold text-slate-900">{order.orderNumber}</span>
                           <span>·</span>
                           <span>{formatBaghdadDateTime(order.createdAt, locale)}</span>
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                              isUrgent
-                                ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                : 'border-slate-200 bg-slate-50 text-slate-700'
-                            }`}
-                          >
-                            {isUrgent ? <Zap className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
+                          <span>·</span>
+                          <span className={`inline-flex items-center gap-1 font-semibold ${isUrgent ? 'text-amber-700' : 'text-slate-600'}`}>
+                            {isUrgent ? <Zap className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
                             <span>{isUrgent ? t('مستعجل 24 ساعة', '24h Express') : t('قياسي 48 ساعة', '48h Standard')}</span>
                           </span>
                         </div>
                         <p className="mt-1 text-base font-bold text-blue-700">
                           {locale === 'ar' ? ORDER_STATUS_LABELS_AR[order.status] : ORDER_STATUS_LABELS_EN[order.status] || order.status}
                         </p>
-                        <p
-                          className={`mt-1.5 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                            order.pickupCourierStatus === 'picked_up' ||
-                            order.pickupCourierStatus === 'handed_to_ghayma'
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                              : 'border-blue-200 bg-blue-50 text-blue-800'
-                          }`}
-                        >
-                          <Truck className="h-3.5 w-3.5 shrink-0" />
+                        <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                          <Truck className="h-3.5 w-3.5 text-blue-600 shrink-0" />
                           <span>
                             {getPickupCourierMessage(
                               order.pickupCourierStatus,
@@ -478,6 +596,246 @@ export const CustomerPortalPage: React.FC = () => {
           </div>
         )}
 
+        {activeTab === 'notifications' && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Notifications Inbox */}
+            <div className="lg:col-span-8 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'ALL', label: t('النشطة', 'Active') },
+                      { id: 'UNREAD', label: t('غير مقروء', 'Unread') },
+                      { id: 'READ', label: t('المقروءة', 'Read') },
+                      { id: 'ARCHIVED', label: t('الأرشيف', 'Archived') },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setNotifFilter(f.id)}
+                      className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        notifFilter === f.id
+                          ? 'bg-blue-600 text-white'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {unreadNotifsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => markNotifsReadMutation.mutate()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <CheckCheck className="h-3.5 w-3.5" />
+                    <span>{t('تحديد الكل كمقروء', 'Mark All Read')}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                {activeNotifsList.length === 0 ? (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+                    {t('لا توجد إشعارات في هذا التصنيف حالياً.', 'No notifications in this filter.')}
+                  </div>
+                ) : (
+                  activeNotifsList.map((n) => {
+                    const typeKey = (n.notificationType || 'ORDER_UPDATE') as NotificationType;
+                    const typeLabel =
+                      locale === 'ar'
+                        ? NOTIFICATION_TYPE_LABELS_AR[typeKey] || 'إشعار'
+                        : NOTIFICATION_TYPE_LABELS_EN[typeKey] || 'Alert';
+                    return (
+                      <div
+                        key={n.id}
+                        className={`rounded-2xl border p-4 transition-colors ${
+                          n.isRead
+                            ? 'border-slate-200 bg-white text-slate-700'
+                            : 'border-blue-300 bg-blue-50/40 text-slate-950'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-1">
+                            <p className="text-[11px] font-semibold text-blue-700">
+                              {typeLabel}
+                              {n.priority === 'urgent' ? ` · ${t('عاجل', 'Urgent')}` : ''}
+                              {n.priority === 'high' ? ` · ${t('مهم', 'High')}` : ''}
+                            </p>
+                            <h3 className="text-sm font-bold text-slate-950">
+                              {locale === 'ar' ? n.titleAr : n.titleEn}
+                            </h3>
+                            <p className="text-xs leading-relaxed text-slate-600">
+                              {locale === 'ar' ? n.bodyAr : n.bodyEn}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {!n.isRead && (
+                              <button
+                                type="button"
+                                onClick={() => markSingleNotifReadMutation.mutate(n.id)}
+                                className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                              >
+                                {t('تمت القراءة', 'Mark read')}
+                              </button>
+                            )}
+                            {!n.isArchived && (
+                              <button
+                                type="button"
+                                onClick={() => archiveNotifMutation.mutate(n.id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                              >
+                                <Archive className="h-3 w-3" />
+                                <span>{t('أرشفة', 'Archive')}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                          <span className="font-mono tabular-nums">
+                            {formatBaghdadDateTime(n.createdAt, locale)}
+                          </span>
+                          {n.actionUrl && (
+                            <Link
+                              to={n.actionUrl}
+                              onClick={() => {
+                                if (!n.isRead) markSingleNotifReadMutation.mutate(n.id);
+                              }}
+                              className="font-semibold text-blue-700 hover:underline"
+                            >
+                              {t('عرض التفاصيل ←', 'View Details →')}
+                            </Link>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Channel & Web Push Preferences */}
+            <aside className="lg:col-span-4 space-y-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+                <h2 className="text-sm font-bold text-slate-950">
+                  {t('إعدادات إشعارات المتصفح والتنبيهات', 'Browser Push & Channel Settings')}
+                </h2>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-1.5">
+                  <p className="font-bold text-slate-900">
+                    {t('1. التنبيهات الفورية داخل الموقع', '1. Live In-Site Alerts')}
+                  </p>
+                  <p className="text-emerald-700 font-semibold">
+                    {t('مفعلة وتعمل تلقائياً بدون إعادة تحميل الصفحة', 'Active with live updates')}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-2.5">
+                  <p className="font-bold text-slate-900">
+                    {t('2. إشعارات المتصفح في الخلفية (Web Push)', '2. Browser Web Push')}
+                  </p>
+                  {requiresHomeScreenForPush && !pwaInstalled && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] leading-relaxed text-amber-900">
+                      <p className="font-semibold">
+                        {t(
+                          'مطلوب تثبيت التطبيق على الشاشة الرئيسية في iOS أولاً:',
+                          'iOS Home Screen install required first:',
+                        )}
+                      </p>
+                      <p className="mt-1">
+                        {t(
+                          'لتفعيل إشعارات الخلفية على أجهزة iPhone وiPad، أضف تطبيق غيمة إلى الشاشة الرئيسية عبر Safari ثم افتحه من الأيقونة.',
+                          'On iPhone/iPad, add Ghaima to your Home Screen via Safari and open it from the icon to enable Web Push.',
+                        )}
+                      </p>
+                      <div className="mt-2">
+                        <PWAInstallButton variant="compact" />
+                      </div>
+                    </div>
+                  )}
+                  <p className="text-slate-600 leading-relaxed">
+                    {!pushState?.supported
+                      ? t('المتصفح الحالي لا يدعم Web Push.', 'Browser does not support Web Push.')
+                      : !serverPush.configured && !prefsData?.pushConfig.configured
+                        ? t(
+                            'يتطلب تفعيل مفاتيح VAPID على الخادم لإرسال إشعارات الخلفية؛ يمكنك مع ذلك تفعيل التنبيهات داخل الموقع.',
+                            'Requires server VAPID keys for background push dispatch.',
+                          )
+                        : pushState.hasLocalSubscription || prefsData?.hasActivePushSubscription
+                          ? t('تم تفعيل إشعارات المتصفح على هذا الجهاز بنجاح.', 'Web Push is active on this browser.')
+                          : pushState.permission === 'denied'
+                            ? t('تم حظر الإشعارات في إعدادات المتصفح.', 'Notification permission is blocked in browser.')
+                            : t('اضغط لتفعيل استلام تنبيهات الجاهزية والمواعيد حتى عند إغلاق الصفحة.', 'Click below to opt in to browser alerts.')}
+                  </p>
+
+                  {pushState?.supported && (serverPush.configured || prefsData?.pushConfig.configured) && (
+                    <div className="flex flex-wrap gap-2">
+                      {!pushState.hasLocalSubscription ? (
+                        <button
+                          type="button"
+                          disabled={pushBusy}
+                          onClick={() => void handleEnableWebPush()}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                        >
+                          <BellRing className="h-3.5 w-3.5" />
+                          <span>{pushBusy ? t('جارٍ التفعيل...', 'Enabling...') : t('تفعيل إشعارات المتصفح', 'Enable Web Push')}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={pushBusy}
+                          onClick={() => void handleDisableWebPush()}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          <BellOff className="h-3.5 w-3.5" />
+                          <span>{t('إيقاف على هذا الجهاز', 'Disable on Device')}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {pushFeedback && <p className="text-[11px] font-semibold text-blue-700">{pushFeedback}</p>}
+                </div>
+
+                {prefsData && (
+                  <div className="space-y-3 border-t border-slate-100 pt-3 text-xs">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <span className="font-medium text-slate-800">
+                        {t('إشعارات WhatsApp للطلبات', 'WhatsApp Order Updates')}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={prefsData.preferences.whatsappEnabled}
+                        onChange={(e) =>
+                          savePrefsMutation.mutate({ whatsappEnabled: e.target.checked })
+                        }
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <span className="font-medium text-slate-800">
+                        {t('التذكيرات الدورية والعروض', 'Periodic Care & Offers')}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={prefsData.preferences.marketingOptIn}
+                        onChange={(e) =>
+                          savePrefsMutation.mutate({ marketingOptIn: e.target.checked })
+                        }
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            </aside>
+          </div>
+        )}
+
         {activeTab === 'invoices' && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <div className="rounded-2xl border border-slate-200 bg-white p-6">
@@ -532,7 +890,6 @@ export const CustomerPortalPage: React.FC = () => {
 
         {activeTab === 'loyalty' && (
           <div className="space-y-6">
-            {/* Organized Loyalty KPI Row */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
                 <p className="text-xs font-semibold text-slate-500">{t('الرصيد المتاح', 'Available Points')}</p>
@@ -668,7 +1025,7 @@ export const CustomerPortalPage: React.FC = () => {
             </div>
           </div>
         )}
-      </div>
+      </StepTransition>
 
       {receiptOrder && (
         <InvoicePrintModal

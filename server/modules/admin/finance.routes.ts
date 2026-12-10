@@ -28,6 +28,7 @@ import {
 import { requireAuth, requirePermission, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
 import { postDoubleEntryJournal } from '../../utils/accounting.ts';
+import { skipPaidOrderFinancialReminders } from '../reminders/reminders.service.ts';
 import {
   calculateLoyaltyPointsEarned,
   computeDetailedAccountLedger,
@@ -128,20 +129,7 @@ financeAdminRouter.get('/overview', requirePermission('finance.read'), async (_r
     }));
 
     const gatewayStatus = {
-      superqi: {
-        configured: Boolean(process.env.SUPERQI_MERCHANT_ID && process.env.SUPERQI_API_SECRET),
-        statusLabel:
-          process.env.SUPERQI_MERCHANT_ID && process.env.SUPERQI_API_SECRET
-            ? 'Configured'
-            : 'Not Configured',
-      },
-      zaincash: {
-        configured: Boolean(process.env.ZAINCASH_MERCHANT_ID && process.env.ZAINCASH_SECRET),
-        statusLabel:
-          process.env.ZAINCASH_MERCHANT_ID && process.env.ZAINCASH_SECRET
-            ? 'Configured'
-            : 'Not Configured',
-      },
+      cashOnly: true,
     };
 
     return res.json({
@@ -177,7 +165,7 @@ financeAdminRouter.get('/overview', requirePermission('finance.read'), async (_r
 
 const recordPaymentSchema = z.object({
   orderId: z.string().uuid(),
-  method: z.enum(['cash_at_store', 'cash_on_delivery', 'superqi', 'zaincash']),
+  method: z.enum(['cash_at_store', 'cash_on_delivery']),
   amountIqd: z.number().int().positive(),
   externalTxRef: z.string().max(120).optional(),
   notes: z.string().max(400).optional(),
@@ -195,23 +183,10 @@ financeAdminRouter.post('/payments', async (req: AuthRequest, res) => {
 
   const parsed = recordPaymentSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'بيانات الدفعة غير صالحة' });
+    return res.status(400).json({ error: 'بيانات الدفعة غير صالحة (المسموح الدفع النقدي فقط)' });
   }
 
   const input = parsed.data;
-  if (
-    (input.method === 'superqi' &&
-      !(process.env.SUPERQI_MERCHANT_ID && process.env.SUPERQI_API_SECRET)) ||
-    (input.method === 'zaincash' &&
-      !(process.env.ZAINCASH_MERCHANT_ID && process.env.ZAINCASH_SECRET))
-  ) {
-    if (!input.externalTxRef) {
-      return res.status(400).json({
-        error:
-          'بوابة الدفع الإلكتروني غير مهيأة ببيانات الاعتماد الرسمية بعد؛ لا يمكن تأكيد عملية إلكترونية دون مرجع موثق.',
-      });
-    }
-  }
 
   try {
     const result = await db.transaction(async (tx) => {
@@ -222,12 +197,7 @@ financeAdminRouter.post('/payments', async (req: AuthRequest, res) => {
         throw new Error('AMOUNT_EXCEEDS_REMAINING');
       }
 
-      const accountCode =
-        input.method === 'superqi'
-          ? '1030'
-          : input.method === 'zaincash'
-            ? '1040'
-            : '1010';
+      const accountCode = '1010';
       const [acc] = await tx.select().from(accounts).where(eq(accounts.code, accountCode));
 
       const [inv] = await tx.select().from(invoices).where(eq(invoices.orderId, order.id));
@@ -285,13 +255,8 @@ financeAdminRouter.post('/payments', async (req: AuthRequest, res) => {
         })
         .where(eq(orders.id, order.id));
 
-      // Post balanced Double-Entry Journal: Dr Cash/Wallet -> Cr Accounts Receivable (1100)
-      const debitName =
-        accountCode === '1030'
-          ? 'محفظة SuperQi الإلكترونية'
-          : accountCode === '1040'
-            ? 'محفظة ZainCash الإلكترونية'
-            : 'الصندوق النقدي الرئيسي';
+      // Post balanced Double-Entry Journal: Dr Cash Register -> Cr Accounts Receivable (1100)
+      const debitName = 'الصندوق النقدي الرئيسي';
 
       await postDoubleEntryJournal(tx, {
         sourceType: 'payment',
@@ -327,6 +292,9 @@ financeAdminRouter.post('/payments', async (req: AuthRequest, res) => {
           customerId: cust.id,
           profileId: cust.profileId ?? null,
           orderId: order.id,
+          notificationType: 'BILLING',
+          priority: 'normal',
+          status: 'UNREAD',
           titleAr: `تحديث دفعة وصل ${receiptNumber}`,
           titleEn: `Payment Receipt ${receiptNumber}`,
           bodyAr:
@@ -335,8 +303,14 @@ financeAdminRouter.post('/payments', async (req: AuthRequest, res) => {
               : `تم تسجيل دفعة واصلة بقيمة ${input.amountIqd.toLocaleString()} د.ع للطلب ${order.orderNumber}. المتبقي: ${summary.remainingIqd.toLocaleString()} د.ع.`,
           bodyEn: `Payment of ${input.amountIqd} IQD recorded for ${order.orderNumber}. Remaining: ${summary.remainingIqd} IQD.`,
           channel: 'in_app',
+          dispatchedAt: new Date(),
+          attempts: 1,
           createdByProfileId: actor.profileId,
         });
+      }
+
+      if (summary.paymentStatus === 'Paid') {
+        await skipPaidOrderFinancialReminders(order.id).catch(() => {});
       }
 
       // Earn loyalty points on collected payment

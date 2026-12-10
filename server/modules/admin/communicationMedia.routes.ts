@@ -14,7 +14,7 @@ import {
 } from '../../../src/db/schema.ts';
 import { requireAuth, requirePermission, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
-import { getObjectStorageConfig } from '../../utils/objectStorage.ts';
+import { getSupabaseStorageStatus } from '../../utils/objectStorage.ts';
 import {
   DEFAULT_MEDIA_RETENTION_HOURS,
   hasPermission,
@@ -43,7 +43,7 @@ communicationMediaRouter.get('/overview', async (req: AuthRequest, res) => {
   }
 
   try {
-    const s3Cfg = getObjectStorageConfig();
+    const storageCfg = getSupabaseStorageStatus();
     const waCfg = getWhatsAppConfig();
     const settings = await getOrCreateWhatsAppSettings();
     const isSuperAdmin = actor.roles.includes('SUPER_ADMIN');
@@ -132,9 +132,10 @@ communicationMediaRouter.get('/overview', async (req: AuthRequest, res) => {
         canRevealPhone,
       },
       storageStatus: {
-        s3Configured: s3Cfg.isConfigured,
-        bucketName: s3Cfg.isConfigured ? s3Cfg.bucket : null,
-        modeLabel: s3Cfg.isConfigured ? 'Neon Object Storage (S3)' : 'Local Private Fallback',
+        s3Configured: storageCfg.isConfigured,
+        supabaseConfigured: storageCfg.isConfigured,
+        bucketName: storageCfg.isConfigured ? storageCfg.orderBucket : null,
+        modeLabel: storageCfg.isConfigured ? 'Supabase Storage (order-media)' : 'Local Private Fallback',
       },
       mediaStats: {
         totalCount: allPhotos.length,

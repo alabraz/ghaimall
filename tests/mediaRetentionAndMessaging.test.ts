@@ -186,13 +186,13 @@ function createInMemoryRetentionHarness() {
   };
 
   const storage: MediaStorageAdapter = {
-    isS3Configured: () => true,
-    getBucketName: () => 'ghayma-test-bucket',
-    async putObject({ objectKey, buffer }) {
+    isStorageConfigured: () => true,
+    getBucketName: (kind = 'order') => (kind === 'catalog' ? 'catalog-media' : 'order-media'),
+    async putObject({ objectKey, buffer, bucketKind = 'order' }) {
       s3Objects.set(objectKey, buffer);
       return {
-        provider: 's3',
-        bucketName: 'ghayma-test-bucket',
+        provider: 'supabase',
+        bucketName: bucketKind === 'catalog' ? 'catalog-media' : 'order-media',
         objectKey,
         sha256Hash: crypto.createHash('sha256').update(buffer).digest('hex'),
       };
@@ -201,10 +201,13 @@ function createInMemoryRetentionHarness() {
       const buf = s3Objects.get(objectKey);
       return buf ? { buffer: buf, mimeType: 'image/jpeg' } : null;
     },
+    async createSignedUrl({ objectKey }) {
+      return `https://signed.example.local/${objectKey}?token=demo`;
+    },
     async deleteObject({ objectKey }) {
       if (failNextDeleteForKey === objectKey) {
         failNextDeleteForKey = null;
-        throw new Error('SIMULATED_S3_OUTAGE');
+        throw new Error('SIMULATED_SUPABASE_STORAGE_OUTAGE');
       }
       s3Objects.delete(objectKey);
     },
@@ -251,7 +254,7 @@ test('Media retention never deletes on Ready and enforces strict 48h post-Delive
   h.photos.set('ph-1', {
     id: 'ph-1',
     orderId: 'ord-1',
-    storageProvider: 's3',
+    storageProvider: 'supabase',
     storagePath: 'ord-1/photo-1.jpg',
     objectKey: key,
     sizeBytes: 16,
@@ -299,7 +302,7 @@ test('Reopening a Delivered order cancels scheduled deletion and re-delivery sta
   h.photos.set('ph-2', {
     id: 'ph-2',
     orderId: 'ord-2',
-    storageProvider: 's3',
+    storageProvider: 'supabase',
     storagePath: 'ord-2/photo-2.jpg',
     objectKey: key,
     sizeBytes: 120,
@@ -358,7 +361,7 @@ test('Storage failure logs error, avoids marking deleted, and succeeds on retry'
   h.photos.set('ph-3', {
     id: 'ph-3',
     orderId: 'ord-3',
-    storageProvider: 's3',
+    storageProvider: 'supabase',
     storagePath: 'ord-3/photo-3.jpg',
     objectKey: key,
     sizeBytes: 256,
@@ -378,7 +381,7 @@ test('Storage failure logs error, avoids marking deleted, and succeeds on retry'
   assert.equal(h.photos.get('ph-3')?.deletionStatus, 'failed');
   assert.equal(h.orders.get('ord-3')?.mediaDeletionStatus, 'failed');
   assert.equal(h.s3Objects.has(key), true);
-  assert.ok(h.logs.some((l) => l.status === 'failed' && l.errorMessage?.includes('SIMULATED_S3_OUTAGE')));
+  assert.ok(h.logs.some((l) => l.status === 'failed' && l.errorMessage?.includes('SIMULATED_SUPABASE_STORAGE_OUTAGE')));
 
   // Retry after 20 minutes backoff succeeds
   const retryAt = new Date('2026-06-03T01:20:00Z');
@@ -414,7 +417,7 @@ test('Shared objectKey reference guard prevents premature deletion until zero ac
   h.photos.set('ph-a', {
     id: 'ph-a',
     orderId: 'ord-a',
-    storageProvider: 's3',
+    storageProvider: 'supabase',
     storagePath: sharedKey,
     objectKey: sharedKey,
     sizeBytes: 500,
@@ -426,7 +429,7 @@ test('Shared objectKey reference guard prevents premature deletion until zero ac
   h.photos.set('ph-b', {
     id: 'ph-b',
     orderId: 'ord-b',
-    storageProvider: 's3',
+    storageProvider: 'supabase',
     storagePath: sharedKey,
     objectKey: sharedKey,
     sizeBytes: 500,

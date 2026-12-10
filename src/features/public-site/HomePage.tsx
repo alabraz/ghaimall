@@ -12,10 +12,16 @@ import {
   StaggerGrid,
 } from '../../components/MotionPrimitives.tsx';
 import { apiRequest } from '../../lib/apiClient.ts';
+import { PWAInstallButton } from '../../components/PWAInstallButton.tsx';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSiteSettings } from '../../lib/siteSettingsContext.tsx';
 import { GHAIMA_EASE } from '../../lib/motion.ts';
-import { formatIqd } from '../../utils/domainRules.ts';
+import {
+  formatIqd,
+  getPricingMethodLabel,
+  resolveCatalogItemVisual,
+  type CatalogMediaAssetLite,
+} from '../../utils/domainRules.ts';
 
 interface PublicService {
   id: number;
@@ -39,10 +45,14 @@ export const HomePage: React.FC = () => {
 
   const { data } = useQuery({
     queryKey: ['public-services'],
-    queryFn: () => apiRequest<{ services: PublicService[] }>('/api/public/services'),
+    queryFn: () =>
+      apiRequest<{ services: PublicService[]; mediaAssets?: CatalogMediaAssetLite[] }>(
+        '/api/public/services',
+      ),
   });
 
   const servicesList = data?.services ?? [];
+  const mediaAssets = data?.mediaAssets ?? [];
 
   return (
     <PageTransition>
@@ -99,6 +109,7 @@ export const HomePage: React.FC = () => {
                   >
                     <span>{t('تتبع طلبك', 'Track Order')}</span>
                   </Link>
+                  <PWAInstallButton variant="primary" />
                 </motion.div>
               </div>
 
@@ -118,7 +129,7 @@ export const HomePage: React.FC = () => {
               className="relative min-h-[300px] overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-100 lg:col-span-6"
             >
               <img
-                src="/src/assets/images/hero_ghayma_atelier_1796617071610.jpg"
+                src="/assets/images/hero_ghayma_atelier_1796617071610.jpg"
                 alt={t('مركز غيمة لوندري للعناية بالملابس', 'Ghayma Laundry garment care atelier')}
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover"
@@ -150,7 +161,7 @@ export const HomePage: React.FC = () => {
             </div>
             <div>
               <p className="font-mono text-2xl font-bold text-slate-950 tabular-nums">6</p>
-              <p className="mt-1 text-xs text-slate-500">{t('مراحل توثيق بالصور للطلب', 'Photo Documentation Stages')}</p>
+              <p className="mt-1 text-xs text-slate-500">{t('خدمات رئيسية متخصصة', 'Specialized Core Services')}</p>
             </div>
             <div>
               <p className="font-mono text-2xl font-bold text-slate-950 tabular-nums">24h</p>
@@ -169,8 +180,8 @@ export const HomePage: React.FC = () => {
             </h2>
             <p className="mt-2 max-w-2xl text-sm text-slate-600">
               {t(
-                'تسعير واضح لكل قطعة أو طقم لجميع خدمات الغسل والكوي والأحذية والمفروشات (لا يتوفر غسل السجاد).',
-                'Clear per-piece and per-set pricing across garment care, UV shoe sanitization, and bedding (no carpet washing).',
+                '6 خدمات متخصصة تشمل الغسل والكوي، الكوي بالبخار، التنظيف الجاف، الملابس الداخلية، تعقيم الأحذية بالأشعة، والمفروشات (لا يتوفر غسل السجاد).',
+                '6 dedicated services covering wash & iron, steam press, dry clean, underwear care, UV shoe sanitization, and bedding (no carpet washing).',
               )}
             </p>
           </div>
@@ -186,14 +197,20 @@ export const HomePage: React.FC = () => {
         <StaggerGrid className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-12">
           {servicesList.slice(0, 6).map((svc, idx) => {
             const isWide = idx === 0 || idx === 3 || idx === 4;
+            const isInspection = svc.pricingMethod === 'inspection' || svc.basePriceIqd === 0;
+            const visual = resolveCatalogItemVisual({
+              serviceId: svc.id,
+              assets: mediaAssets,
+              serviceImageUrl: svc.imageUrl,
+            });
             return (
               <StaggerCard key={svc.id} className={isWide ? 'md:col-span-6 lg:col-span-6' : 'md:col-span-6 lg:col-span-6'}>
                 <InteractiveSpotlightCard className="h-full">
                   <div className="flex h-full flex-col">
-                    {svc.imageUrl && (
+                    {visual.imageUrl && (
                       <div className="h-48 w-full overflow-hidden border-b border-slate-100 bg-slate-100">
                         <img
-                          src={svc.imageUrl}
+                          src={visual.imageUrl}
                           alt={locale === 'ar' ? svc.nameAr : svc.nameEn}
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-cover transition-transform duration-500 hover:scale-[1.03]"
@@ -203,9 +220,11 @@ export const HomePage: React.FC = () => {
                     <div className="flex flex-1 flex-col justify-between p-6">
                       <div>
                         <div className="flex items-center justify-between gap-4 text-xs text-slate-500">
-                          <span>0{idx + 1}.</span>
+                          <span>0{idx + 1}. {getPricingMethodLabel(svc.pricingMethod, locale)}</span>
                           <span className="font-mono tabular-nums">
-                            {t(`ابتداءً من ${formatIqd(svc.basePriceIqd, 'ar')}`, `From ${formatIqd(svc.basePriceIqd, 'en')}`)}
+                            {isInspection
+                              ? t('يتطلب معاينة', 'Requires Inspection')
+                              : t(`ابتداءً من ${formatIqd(svc.basePriceIqd, 'ar')}`, `From ${formatIqd(svc.basePriceIqd, 'en')}`)}
                           </span>
                         </div>
                         <h3 className="mt-2 text-lg font-bold text-slate-950">
@@ -309,7 +328,7 @@ export const HomePage: React.FC = () => {
           <div className="grid grid-cols-1 items-stretch lg:grid-cols-12">
             <div className="h-64 lg:col-span-6 lg:h-auto">
               <img
-                src="/src/assets/images/dar_alsalam_complex_1796617072687.jpg"
+                src="/assets/images/dar_alsalam_complex_1796617072687.jpg"
                 alt={t('مجمع دار السلام السكني في بغداد', 'Dar Al-Salam Residential Complex Baghdad')}
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover"

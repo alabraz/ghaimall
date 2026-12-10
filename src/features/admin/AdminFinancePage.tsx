@@ -1,10 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle,
   BookOpen,
-  CheckCircle2,
-  CreditCard,
   DollarSign,
   Package,
   Plus,
@@ -107,8 +104,7 @@ interface FinanceOverviewPayload {
     unitCostIqd: number;
   }>;
   gatewayStatus: {
-    superqi: { configured: boolean; statusLabel: string };
-    zaincash: { configured: boolean; statusLabel: string };
+    cashOnly: boolean;
   };
 }
 
@@ -123,7 +119,7 @@ export const AdminFinancePage: React.FC = () => {
 
   // Payment form
   const [payOrderId, setPayOrderId] = useState('');
-  const [payMethod, setPayMethod] = useState<'cash_at_store' | 'cash_on_delivery' | 'superqi' | 'zaincash'>('cash_at_store');
+  const [payMethod, setPayMethod] = useState<'cash_at_store' | 'cash_on_delivery'>('cash_at_store');
   const [payAmount, setPayAmount] = useState(0);
   const [payRef, setPayRef] = useState('');
 
@@ -336,33 +332,11 @@ export const AdminFinancePage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {[
-              { name: 'SuperQi (سوبر كي)', status: data.gatewayStatus.superqi },
-              { name: 'ZainCash Iraq (زين كاش)', status: data.gatewayStatus.zaincash },
-            ].map((gw) => (
-              <div key={gw.name} className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-4">
-                <div className="flex items-center gap-3">
-                  <CreditCard className="h-5 w-5 text-blue-600" />
-                  <div>
-                    <p className="text-sm font-bold text-slate-950">{gw.name}</p>
-                    <p className="text-[11px] text-slate-500">
-                      {gw.status.configured
-                        ? t('مهيأة ببيانات الاعتماد الرسمية', 'Official merchant credentials active')
-                        : t('بانتظار مفاتيح التاجر الرسمية في الخادم', 'Awaiting official merchant credentials')}
-                    </p>
-                  </div>
-                </div>
-                <span
-                  className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                    gw.status.configured ? 'text-emerald-700' : 'text-amber-700'
-                  }`}
-                >
-                  {gw.status.configured ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
-                  {gw.status.statusLabel}
-                </span>
-              </div>
-            ))}
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs font-medium text-emerald-900">
+            {t(
+              'سياسة التحصيل المعتمدة: نقداً في المغسلة أو نقداً عند التسليم (COD) بالدينار العراقي مع قيد مزدوج آلي.',
+              'Active Collection Policy: Cash at Store & Cash on Delivery (COD) in IQD with automated double-entry posting.',
+            )}
           </div>
         </>
       )}
@@ -440,8 +414,6 @@ export const AdminFinancePage: React.FC = () => {
                 >
                   <option value="cash_at_store">{t('نقداً في المغسلة', 'Cash at Store')}</option>
                   <option value="cash_on_delivery">{t('نقداً عند التسليم (COD)', 'Cash on Delivery')}</option>
-                  <option value="superqi">SuperQi</option>
-                  <option value="zaincash">ZainCash</option>
                 </select>
               </div>
               <div>
@@ -464,19 +436,6 @@ export const AdminFinancePage: React.FC = () => {
                 <strong className="font-mono text-amber-700">
                   {formatIqd(Math.max(0, selectedPayOrder.remainingIqd - (payAmount || 0)), locale)}
                 </strong>
-              </div>
-            )}
-
-            {(payMethod === 'superqi' || payMethod === 'zaincash') && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  {t('رقم المرجع الإلكتروني (مطلوب)', 'External Transaction Ref')}
-                </label>
-                <input
-                  value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs"
-                />
               </div>
             )}
 

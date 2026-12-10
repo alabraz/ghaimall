@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { detectPwaPlatform, type PwaPlatformKind } from '../utils/domainRules.ts';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -8,16 +9,28 @@ interface BeforeInstallPromptEvent extends Event {
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
+  const [platformInfo, setPlatformInfo] = useState<{
+    platform: PwaPlatformKind;
+    isIOS: boolean;
+    isAndroid: boolean;
+    isSafari: boolean;
+    requiresHomeScreenForPush: boolean;
+  }>({
+    platform: 'unsupported',
+    isIOS: false,
+    isAndroid: false,
+    isSafari: false,
+    requiresHomeScreenForPush: false,
+  });
 
   useEffect(() => {
-    const isStandalone =
+    const checkStandalone = () =>
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
 
-    const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
+    const standalone = checkStandalone();
+    setIsInstalled(standalone);
+    setPlatformInfo(detectPwaPlatform(window.navigator.userAgent, standalone));
 
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
@@ -27,14 +40,24 @@ export function usePWAInstall() {
     const handleAppInstalled = () => {
       setIsInstalled(true);
       setDeferredPrompt(null);
+      setPlatformInfo(detectPwaPlatform(window.navigator.userAgent, true));
+    };
+
+    const mql = window.matchMedia('(display-mode: standalone)');
+    const handleDisplayChange = () => {
+      const nextStandalone = checkStandalone();
+      setIsInstalled(nextStandalone);
+      setPlatformInfo(detectPwaPlatform(window.navigator.userAgent, nextStandalone));
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
     window.addEventListener('appinstalled', handleAppInstalled);
+    mql.addEventListener?.('change', handleDisplayChange);
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      mql.removeEventListener?.('change', handleDisplayChange);
     };
   }, []);
 
@@ -45,6 +68,7 @@ export function usePWAInstall() {
     if (outcome === 'accepted') {
       setIsInstalled(true);
       setDeferredPrompt(null);
+      setPlatformInfo(detectPwaPlatform(window.navigator.userAgent, true));
       return true;
     }
     return false;
@@ -53,7 +77,11 @@ export function usePWAInstall() {
   return {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
-    isIOS,
+    isIOS: platformInfo.isIOS,
+    isAndroid: platformInfo.isAndroid,
+    isSafari: platformInfo.isSafari,
+    platform: platformInfo.platform,
+    requiresHomeScreenForPush: platformInfo.requiresHomeScreenForPush,
     install,
   };
 }

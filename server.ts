@@ -18,26 +18,43 @@ import { financeAdminRouter } from './server/modules/admin/finance.routes.ts';
 import { settingsAdminRouter } from './server/modules/admin/settings.routes.ts';
 import { whatsappRouter } from './server/modules/whatsapp/whatsapp.routes.ts';
 import { communicationMediaRouter } from './server/modules/admin/communicationMedia.routes.ts';
+import { notificationsAdminRouter } from './server/modules/notifications/notifications.routes.ts';
+import { remindersAdminRouter } from './server/modules/reminders/reminders.routes.ts';
+import { mediaAssetsAdminRouter } from './server/modules/admin/mediaAssets.routes.ts';
 import { startMediaRetentionScheduler } from './server/modules/media/mediaRetention.service.ts';
+import { processDueScheduledNotifications } from './server/modules/notifications/notifications.service.ts';
+import { processDueCustomerReminders } from './server/modules/reminders/reminders.service.ts';
+import { processDueWhatsAppOutbox } from './server/modules/whatsapp/whatsapp.service.ts';
+import { pool } from './src/db/index.ts';
 import { ensureDatabaseSchema } from './src/db/ensureSchema.ts';
 import { runFullSeed } from './src/db/seed.ts';
-import { firebaseProjectId, hasExplicitServiceAccount } from './src/lib/firebase-admin.ts';
+import { getSupabaseServerConfig } from './server/utils/supabaseAdmin.ts';
+import { getSupabaseStorageStatus } from './server/utils/objectStorage.ts';
+import { BUSINESS_WHATSAPP_LOCAL } from './src/utils/domainRules.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const distDir = path.resolve(process.cwd(), 'dist');
 const distIndexFile = path.resolve(distDir, 'index.html');
+const runtimePublicUploadsDir = path.resolve(process.cwd(), 'public', 'uploads');
 const isCompiledEntry = path.basename(process.argv[1] || '').endsWith('.js');
 const isProduction =
   process.env.NODE_ENV === 'production' ||
   (isCompiledEntry && fs.existsSync(distIndexFile) && process.env.NODE_ENV !== 'development');
+
+function hasDatabaseEnv(): boolean {
+  return Boolean(
+    process.env.SUPABASE_DATABASE_URL?.trim() ||
+      process.env.SUPABASE_DIRECT_DATABASE_URL?.trim() ||
+      process.env.DATABASE_URL?.trim() ||
+      process.env.SQL_HOST?.trim(),
+  );
+}
 
 function isAllowedOrigin(origin: string, allowedOriginsEnv: string[]): boolean {
   if (
     origin.includes('localhost') ||
     origin.includes('127.0.0.1') ||
     origin.endsWith('.run.app') ||
-    origin.endsWith('.web.app') ||
-    origin.endsWith('.firebaseapp.com') ||
     origin.endsWith('.hostingersite.com') ||
     origin.endsWith('.hstgr.io') ||
     allowedOriginsEnv.includes(origin)
@@ -65,8 +82,10 @@ function isAllowedOrigin(origin: string, allowedOriginsEnv: string[]): boolean {
 }
 
 async function ensureDatabaseReady(): Promise<boolean> {
-  if (!process.env.DATABASE_URL && !process.env.SQL_HOST) {
-    console.warn('Database env vars (DATABASE_URL or SQL_HOST) are not set; skipping auto-seed.');
+  if (!hasDatabaseEnv()) {
+    console.warn(
+      'Database env vars (SUPABASE_DATABASE_URL / DATABASE_URL / SQL_HOST) are not set; skipping auto-seed.',
+    );
     return false;
   }
   try {
@@ -139,14 +158,17 @@ async function startServer() {
 
   // Healthcheck (Hostinger Node.js / Cloud Run / Load Balancer)
   app.get('/api/health', (_req, res) => {
+    const supaServer = getSupabaseServerConfig();
+    const supaStorage = getSupabaseStorageStatus();
     res.json({
       status: 'ok',
       service: 'ghayma-laundry-api',
       runtime: 'nodejs',
       mode: isProduction ? 'production' : 'development',
-      firebaseProjectId,
-      firebaseAdminCredentials: hasExplicitServiceAccount ? 'explicit' : 'default',
-      databaseConfigured: Boolean(process.env.DATABASE_URL || process.env.SQL_HOST),
+      databaseConfigured: hasDatabaseEnv(),
+      supabaseAuthConfigured: supaServer.isPublicConfigured && supaServer.isAdminConfigured,
+      supabaseStorageConfigured: supaStorage.isConfigured,
+      businessWhatsapp: BUSINESS_WHATSAPP_LOCAL,
       timezone: 'Asia/Baghdad',
     });
   });
@@ -164,6 +186,9 @@ async function startServer() {
   app.use('/api/admin/finance', financeAdminRouter);
   app.use('/api/admin/settings', settingsAdminRouter);
   app.use('/api/admin/comm-media', communicationMediaRouter);
+  app.use('/api/admin/notifications', notificationsAdminRouter);
+  app.use('/api/admin/reminders', remindersAdminRouter);
+  app.use('/api/admin/media-assets', mediaAssetsAdminRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
@@ -177,6 +202,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    app.use('/uploads', express.static(runtimePublicUploadsDir, { maxAge: '1h' }));
     app.use(express.static(distDir, { maxAge: '1h' }));
     app.get('*', (_req, res) => {
       if (fs.existsSync(distIndexFile)) {
@@ -187,9 +213,25 @@ async function startServer() {
     });
   }
 
+  let stopMediaScheduler: (() => void) | null = null;
+  let stopEngagementInterval: ReturnType<typeof setInterval> | null = null;
   const dbReadyPromise = ensureDatabaseReady().then((ready) => {
     if (ready) {
-      startMediaRetentionScheduler();
+      stopMediaScheduler = startMediaRetentionScheduler();
+      stopEngagementInterval = setInterval(() => {
+        void processDueScheduledNotifications().catch((err) => {
+          console.warn('Scheduled notification processor error:', err instanceof Error ? err.message : err);
+        });
+        void processDueCustomerReminders().catch((err) => {
+          console.warn('Scheduled reminder processor error:', err instanceof Error ? err.message : err);
+        });
+        void processDueWhatsAppOutbox().catch((err) => {
+          console.warn('WhatsApp outbox processor error:', err instanceof Error ? err.message : err);
+        });
+      }, 60 * 1000);
+      if (typeof stopEngagementInterval.unref === 'function') {
+        stopEngagementInterval.unref();
+      }
     }
     return ready;
   });
@@ -200,11 +242,32 @@ async function startServer() {
     new Promise<void>((resolve) => setTimeout(resolve, 4000)),
   ]);
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(
       `Ghayma Laundry Node.js server (${isProduction ? 'production' : 'development'}) running on http://0.0.0.0:${PORT}`,
     );
   });
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use; exiting.`);
+    } else {
+      console.error('HTTP server error:', err);
+    }
+    process.exit(1);
+  });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}; shutting down cleanly.`);
+    stopMediaScheduler?.();
+    if (stopEngagementInterval) clearInterval(stopEngagementInterval);
+    httpServer.close(() => {
+      void pool.end().finally(() => process.exit(0));
+    });
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {

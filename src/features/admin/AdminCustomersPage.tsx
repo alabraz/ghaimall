@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Award, MessageCircle, Plus, Search, User, X } from 'lucide-react';
+import { Award, Inbox, MessageCircle, Plus, Search, User, X } from 'lucide-react';
 import { PageTransition } from '../../components/MotionPrimitives.tsx';
 import { WhatsAppSendModal } from '../../components/WhatsAppSendModal.tsx';
 import { apiRequest } from '../../lib/apiClient.ts';
@@ -70,6 +71,19 @@ interface CustomerDetailPayload {
     redeemedTotal: number;
     tier: ReturnType<typeof getLoyaltyTierInfo>;
   };
+  whatsappMessages?: Array<{
+    id: string;
+    direction: string;
+    payloadPreview: string;
+    status: string;
+    createdAt: string;
+  }>;
+  whatsappConsent?: {
+    id: string;
+    utilityOptIn: boolean;
+    marketingOptIn: boolean;
+    updatedAt: string;
+  } | null;
 }
 
 interface ComplexTreePayload {
@@ -165,6 +179,23 @@ export const AdminCustomersPage: React.FC = () => {
     onSuccess: () => {
       void refetchDetail();
       void qc.invalidateQueries({ queryKey: ['admin-customers'] });
+    },
+  });
+
+  const waConsentMutation = useMutation({
+    mutationFn: (marketingOptIn: boolean) =>
+      apiRequest('/api/whatsapp/consents', {
+        method: 'POST',
+        requireAuthToken: true,
+        body: JSON.stringify({
+          customerId: detail!.customer.id,
+          phoneNumber: detail!.customer.primaryPhone,
+          utilityOptIn: true,
+          marketingOptIn,
+        }),
+      }),
+    onSuccess: () => {
+      void refetchDetail();
     },
   });
 
@@ -451,14 +482,21 @@ export const AdminCustomersPage: React.FC = () => {
                   )}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to={`/admin/whatsapp-inbox?phone=${encodeURIComponent(detail.customer.primaryPhone)}&customerId=${encodeURIComponent(detail.customer.id)}`}
+                  className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+                >
+                  <Inbox className="h-3.5 w-3.5" />
+                  <span>{t('بدء محادثة WhatsApp', 'Start WA Chat')}</span>
+                </Link>
                 <button
                   type="button"
                   onClick={() => setWaModalOpen(true)}
                   className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   <MessageCircle className="h-3.5 w-3.5" />
-                  <span>WhatsApp</span>
+                  <span>{t('إرسال سريع', 'Quick WA')}</span>
                 </button>
                 <button
                   type="button"
@@ -563,6 +601,38 @@ export const AdminCustomersPage: React.FC = () => {
                   </div>
                 ))}
               </div>
+            </div>
+
+            {/* WhatsApp Consent & Recent Messages */}
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-slate-900">{t('التواصل وموافقة التسويق عبر واتساب', 'WhatsApp Marketing Consent & Log')}</h3>
+                <label className="flex items-center gap-2 font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(detail.whatsappConsent?.marketingOptIn)}
+                    disabled={waConsentMutation.isPending}
+                    onChange={(e) => waConsentMutation.mutate(e.target.checked)}
+                  />
+                  <span>{t('موافقة العروض والتسويق', 'Marketing Opt-In')}</span>
+                </label>
+              </div>
+
+              {(detail.whatsappMessages ?? []).length === 0 ? (
+                <p className="text-[11px] text-slate-500">{t('لا توجد رسائل واتساب مسجلة لهذا العميل بعد.', 'No WhatsApp messages yet.')}</p>
+              ) : (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {detail.whatsappMessages!.slice(0, 6).map((m) => (
+                    <div key={m.id} className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                      <div className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span className="font-mono font-bold text-slate-800">{m.direction} · {m.status}</span>
+                        <span>{formatBaghdadDateTime(m.createdAt, locale)}</span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-700 line-clamp-2">{m.payloadPreview}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

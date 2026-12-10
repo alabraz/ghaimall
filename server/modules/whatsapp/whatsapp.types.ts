@@ -21,15 +21,23 @@ export interface WhatsAppTemplateDefinition {
 }
 
 export interface SendWhatsAppInput {
+  conversationId?: string;
   customerId?: string;
   orderId?: string;
   phoneNumber: string;
+  recipientRole?: 'customer' | 'business';
+  senderType?: 'system' | 'staff' | 'auto';
+  staffName?: string;
   messageType: 'template' | 'text' | 'document';
   templateKey?: WhatsAppTemplateKey;
+  metaTemplateNameOverride?: string;
   variables?: Record<string, string>;
   customText?: string;
+  mediaUrl?: string;
+  mediaMime?: string;
+  windowType?: 'service_window' | 'template' | 'internal_note';
   createdByProfileId?: string;
   eventType?: string;
   idempotencyKey?: string;
-  channelMode?: 'auto' | 'whatsapp_web_qr';
+  useOutbox?: boolean;
 }

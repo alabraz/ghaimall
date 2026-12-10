@@ -64,7 +64,7 @@ export interface EnsureSchemaResult {
 export async function ensureDatabaseSchema(
   env: Record<string, string | undefined> = process.env,
 ): Promise<EnsureSchemaResult> {
-  if (!env.DATABASE_URL && !env.SQL_HOST) {
+  if (!env.SUPABASE_DATABASE_URL && !env.DATABASE_URL && !env.SQL_HOST) {
     return { alreadyUpToDate: true, executedStatements: 0, skippedNoDbConfig: true };
   }
 
@@ -86,6 +86,25 @@ export async function ensureDatabaseSchema(
       has_idempotency_key: boolean;
       has_item_desc: boolean;
       has_item_sort_order: boolean;
+      has_supabase_user_id: boolean;
+      has_fabrics: boolean;
+      has_item_fabrics: boolean;
+      has_service_options: boolean;
+      has_service_availability: boolean;
+      has_order_item_fabric: boolean;
+      has_whatsapp_attempts: boolean;
+      has_push_subscriptions: boolean;
+      has_customer_reminders: boolean;
+      has_catalog_media_assets: boolean;
+      has_notif_status: boolean;
+      has_order_idempotency: boolean;
+      has_pwa_settings: boolean;
+      has_wa_connections: boolean;
+      has_wa_conversations: boolean;
+      has_wa_templates: boolean;
+      has_wa_outbox: boolean;
+      has_wa_consents: boolean;
+      has_wa_msg_conversation_id: boolean;
     }>(`
       SELECT
         (to_regclass('public.roles') IS NOT NULL) AS has_roles,
@@ -117,7 +136,44 @@ export async function ensureDatabaseSchema(
         EXISTS (
           SELECT 1 FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = 'service_items' AND column_name = 'sort_order'
-        ) AS has_item_sort_order
+        ) AS has_item_sort_order,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'supabase_user_id'
+        ) AS has_supabase_user_id,
+        (to_regclass('public.fabrics') IS NOT NULL) AS has_fabrics,
+        (to_regclass('public.item_fabrics') IS NOT NULL) AS has_item_fabrics,
+        (to_regclass('public.service_options') IS NOT NULL) AS has_service_options,
+        (to_regclass('public.service_availability') IS NOT NULL) AS has_service_availability,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'order_items' AND column_name = 'fabric_id'
+        ) AS has_order_item_fabric,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'whatsapp_messages' AND column_name = 'attempts'
+        ) AS has_whatsapp_attempts,
+        (to_regclass('public.push_subscriptions') IS NOT NULL) AS has_push_subscriptions,
+        (to_regclass('public.customer_reminders') IS NOT NULL) AS has_customer_reminders,
+        (to_regclass('public.catalog_media_assets') IS NOT NULL) AS has_catalog_media_assets,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'customer_notifications' AND column_name = 'notification_type'
+        ) AS has_notif_status,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'client_idempotency_key'
+        ) AS has_order_idempotency,
+        (to_regclass('public.pwa_settings') IS NOT NULL) AS has_pwa_settings,
+        (to_regclass('public.whatsapp_connections') IS NOT NULL) AS has_wa_connections,
+        (to_regclass('public.whatsapp_conversations') IS NOT NULL) AS has_wa_conversations,
+        (to_regclass('public.whatsapp_message_templates') IS NOT NULL) AS has_wa_templates,
+        (to_regclass('public.whatsapp_outbox') IS NOT NULL) AS has_wa_outbox,
+        (to_regclass('public.whatsapp_customer_consents') IS NOT NULL) AS has_wa_consents,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'whatsapp_messages' AND column_name = 'conversation_id'
+        ) AS has_wa_msg_conversation_id
     `);
 
     const row = probe.rows[0];
@@ -134,32 +190,73 @@ export async function ensureDatabaseSchema(
       row.has_object_key &&
       row.has_idempotency_key &&
       row.has_item_desc &&
-      row.has_item_sort_order
+      row.has_item_sort_order &&
+      row.has_supabase_user_id &&
+      row.has_fabrics &&
+      row.has_item_fabrics &&
+      row.has_service_options &&
+      row.has_service_availability &&
+      row.has_order_item_fabric &&
+      row.has_whatsapp_attempts &&
+      row.has_push_subscriptions &&
+      row.has_customer_reminders &&
+      row.has_catalog_media_assets &&
+      row.has_notif_status &&
+      row.has_order_idempotency &&
+      row.has_pwa_settings &&
+      row.has_wa_connections &&
+      row.has_wa_conversations &&
+      row.has_wa_templates &&
+      row.has_wa_outbox &&
+      row.has_wa_consents &&
+      row.has_wa_msg_conversation_id
     ) {
       return { alreadyUpToDate: true, executedStatements: 0 };
     }
 
     const drizzleDir = path.resolve(process.cwd(), 'drizzle');
-    if (!fs.existsSync(drizzleDir)) {
-      return { alreadyUpToDate: false, executedStatements: 0 };
-    }
-
-    const sqlFiles = fs
-      .readdirSync(drizzleDir)
-      .filter((name) => name.endsWith('.sql'))
-      .sort((a, b) => a.localeCompare(b));
+    const supabaseMigrationsDir = path.resolve(process.cwd(), 'supabase', 'migrations');
 
     let executedStatements = 0;
     const client = await probePool.connect();
     try {
       await client.query('SELECT pg_advisory_lock(78420911)');
       try {
-        for (const fileName of sqlFiles) {
-          const content = fs.readFileSync(path.resolve(drizzleDir, fileName), 'utf8');
-          const statements = extractIdempotentStatementsFromSql(content);
-          for (const stmt of statements) {
+        if (fs.existsSync(drizzleDir)) {
+          const sqlFiles = fs
+            .readdirSync(drizzleDir)
+            .filter((name) => name.endsWith('.sql'))
+            .sort((a, b) => a.localeCompare(b));
+
+          for (const fileName of sqlFiles) {
+            const content = fs.readFileSync(path.resolve(drizzleDir, fileName), 'utf8');
+            const statements = extractIdempotentStatementsFromSql(content);
+            for (const stmt of statements) {
+              try {
+                await client.query(stmt);
+                executedStatements += 1;
+              } catch (err: unknown) {
+                const pgErr = err as { code?: string };
+                if (pgErr?.code && BENIGN_PG_SCHEMA_CODES.has(pgErr.code)) {
+                  continue;
+                }
+                throw err;
+              }
+            }
+          }
+        }
+
+        if (fs.existsSync(supabaseMigrationsDir)) {
+          const migFiles = fs
+            .readdirSync(supabaseMigrationsDir)
+            .filter((name) => name.endsWith('.sql'))
+            .sort((a, b) => a.localeCompare(b));
+
+          for (const fileName of migFiles) {
+            const content = fs.readFileSync(path.resolve(supabaseMigrationsDir, fileName), 'utf8').trim();
+            if (!content) continue;
             try {
-              await client.query(stmt);
+              await client.query(content);
               executedStatements += 1;
             } catch (err: unknown) {
               const pgErr = err as { code?: string };
@@ -171,8 +268,12 @@ export async function ensureDatabaseSchema(
           }
         }
 
-        // Ensure runtime SQL_USER receives privileges on newly created tables/sequences (Cloud SQL discrete credentials mode)
-        const usingUrlConnection = Boolean(env.DIRECT_DATABASE_URL?.trim() || env.DATABASE_URL?.trim());
+        const usingUrlConnection = Boolean(
+          env.SUPABASE_DIRECT_DATABASE_URL?.trim() ||
+            env.DIRECT_DATABASE_URL?.trim() ||
+            env.SUPABASE_DATABASE_URL?.trim() ||
+            env.DATABASE_URL?.trim(),
+        );
         const appUser = env.SQL_USER?.trim();
         const adminUser = env.SQL_ADMIN_USER?.trim();
         if (!usingUrlConnection && appUser && adminUser && appUser !== adminUser && /^[a-zA-Z0-9_.-]+$/.test(appUser)) {
@@ -183,7 +284,7 @@ export async function ensureDatabaseSchema(
             await client.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${quotedUser}`);
           } catch (grantErr: unknown) {
             const pgErr = grantErr as { code?: string };
-            if (pgErr?.code !== '42704') throw grantErr; // ignore undefined_object if role not present
+            if (pgErr?.code !== '42704') throw grantErr;
           }
         }
       } finally {

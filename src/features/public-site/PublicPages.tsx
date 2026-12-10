@@ -6,7 +6,14 @@ import { PageTransition, RevealSection } from '../../components/MotionPrimitives
 import { apiRequest } from '../../lib/apiClient.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSiteSettings } from '../../lib/siteSettingsContext.tsx';
-import { formatIqd } from '../../utils/domainRules.ts';
+import {
+  evaluateBookability,
+  formatIqd,
+  getPricingMethodLabel,
+  resolveCatalogItemVisual,
+  type AvailabilitySnapshot,
+  type CatalogMediaAssetLite,
+} from '../../utils/domainRules.ts';
 
 interface ServiceRow {
   id: number;
@@ -30,8 +37,41 @@ interface ServiceItemRow {
   descriptionAr?: string | null;
   descriptionEn?: string | null;
   unitLabelAr: string;
+  pricingMethod?: string | null;
+  requiresFabric?: boolean;
+  requiresDimensions?: boolean;
+  requiresWeight?: boolean;
   imageUrl?: string | null;
   priceIqd: number;
+}
+
+interface FabricRow {
+  id: number;
+  code: string;
+  nameAr: string;
+  nameEn: string;
+  category: string;
+}
+
+interface ItemFabricLink {
+  serviceItemId: number;
+  fabricId: number;
+  isRequired: boolean;
+  priceDeltaIqd: number;
+}
+
+interface AvailabilityRow extends AvailabilitySnapshot {
+  entityType: 'service' | 'item';
+  entityId: number;
+}
+
+interface PublicServicesCatalog {
+  services: ServiceRow[];
+  items: ServiceItemRow[];
+  fabrics?: FabricRow[];
+  itemFabrics?: ItemFabricLink[];
+  availability?: AvailabilityRow[];
+  mediaAssets?: CatalogMediaAssetLite[];
 }
 
 export const AboutPage: React.FC = () => {
@@ -43,8 +83,8 @@ export const AboutPage: React.FC = () => {
       </h1>
       <p className="mt-4 text-base leading-relaxed text-slate-600">
         {t(
-          'تأسست غيمة لوندري لتقديم تجربة عناية احترافية بالملابس والمفروشات مصممة خصيصاً لسكان مجمع دار السلام السكني في بغداد، بالاعتماد على منظومة تشغيلية رقمية متكاملة تطورها وتديرها تقنياً شركة ABRAZ+.',
-          'Ghayma Laundry delivers dedicated garment and home-textile care tailored for Dar Al-Salam Residential Complex in Baghdad, backed by an end-to-end digital ERP/CRM platform engineered by ABRAZ+.',
+          'تأسست غيمة لوندري لتقديم تجربة عناية احترافية بالملابس والمفروشات مصممة خصيصاً لسكان مجمع دار السلام السكني في بغداد، بالاعتماد على منظومة تشغيلية رقمية متكاملة.',
+          'Ghayma Laundry delivers dedicated garment and home-textile care tailored for Dar Al-Salam Residential Complex in Baghdad, backed by an end-to-end digital ERP/CRM platform.',
         )}
       </p>
       <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3">
@@ -85,19 +125,26 @@ export const ServicesPage: React.FC = () => {
   const { t, locale } = useI18n();
   const { data, isLoading } = useQuery({
     queryKey: ['public-services'],
-    queryFn: () =>
-      apiRequest<{ services: ServiceRow[]; items: ServiceItemRow[] }>('/api/public/services'),
+    queryFn: () => apiRequest<PublicServicesCatalog>('/api/public/services'),
   });
+
+  const svcAvailMap = new Map(
+    (data?.availability ?? []).filter((a) => a.entityType === 'service').map((a) => [a.entityId, a]),
+  );
+  const mediaAssets = data?.mediaAssets ?? [];
 
   return (
     <PageTransition className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
           <h1 className="text-3xl font-bold text-slate-950">
-            {t('خدماتنا المتكاملة', 'Our Garment Care Services')}
+            {t('خدماتنا المتكاملة (6 أقسام بدون سجاد)', 'Our Garment Care Services (6 Core Sections)')}
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            {t('اختر الخدمة المناسبة أو اجمع بين عدة خدمات في طلب واحد.', 'Choose a service or combine multiple garment care options in one order.')}
+            {t(
+              'اختر الخدمة المناسبة أو اجمع بين عدة خدمات في طلب واحد مع دعم اختيار الأقمشة والقياسات. (ملاحظة: لا يتوفر غسل السجاد).',
+              'Choose a service or combine multiple garment care options with fabric & sizing details. (No carpet washing).',
+            )}
           </p>
         </div>
         <Link
@@ -116,50 +163,81 @@ export const ServicesPage: React.FC = () => {
         </div>
       ) : (
         <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2">
-          {(data?.services ?? []).map((svc) => (
-            <div
-              key={svc.id}
-              className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white"
-            >
-              {svc.imageUrl && (
-                <img
-                  src={svc.imageUrl}
-                  alt={locale === 'ar' ? svc.nameAr : svc.nameEn}
-                  referrerPolicy="no-referrer"
-                  className="h-48 w-full object-cover border-b border-slate-100"
-                />
-              )}
-              <div className="flex flex-1 flex-col justify-between p-6">
-                <div>
-                  <div className="flex items-center justify-between text-xs text-slate-500">
-                    <span>{t(`المدة التقديرية: ${svc.estimatedHours} ساعة`, `Est. ${svc.estimatedHours} hours`)}</span>
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {formatIqd(svc.basePriceIqd, locale)}
-                    </span>
-                  </div>
-                  <h2 className="mt-2 text-xl font-bold text-slate-950">
-                    {locale === 'ar' ? svc.nameAr : svc.nameEn}
-                  </h2>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                    {locale === 'ar' ? svc.descriptionAr : svc.descriptionEn}
-                  </p>
-                  {svc.termsAr && (
-                    <p className="mt-3 text-xs text-slate-500">
-                      {t('الشروط:', 'Terms:')} {svc.termsAr}
+          {(data?.services ?? []).map((svc) => {
+            const avail = evaluateBookability({ service: svcAvailMap.get(svc.id) ?? null });
+            const svcItems = (data?.items ?? []).filter((i) => i.serviceId === svc.id);
+            const isInspection = svc.pricingMethod === 'inspection' || svc.basePriceIqd === 0;
+            const visual = resolveCatalogItemVisual({
+              serviceId: svc.id,
+              assets: mediaAssets,
+              serviceImageUrl: svc.imageUrl,
+            });
+            return (
+              <div
+                key={svc.id}
+                className={`flex flex-col overflow-hidden rounded-2xl border bg-white ${
+                  avail.bookable ? 'border-slate-200' : 'border-amber-200 opacity-90'
+                }`}
+              >
+                {visual.imageUrl && (
+                  <img
+                    src={visual.imageUrl}
+                    alt={locale === 'ar' ? svc.nameAr : svc.nameEn}
+                    referrerPolicy="no-referrer"
+                    className="h-48 w-full object-cover border-b border-slate-100"
+                  />
+                )}
+                <div className="flex flex-1 flex-col justify-between p-6">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <span>
+                        {t(`المدة التقديرية: ${svc.estimatedHours} ساعة`, `Est. ${svc.estimatedHours} hours`)} ·{' '}
+                        {getPricingMethodLabel(svc.pricingMethod, locale)} · {svcItems.length} {t('بند', 'items')}
+                      </span>
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                        {isInspection ? t('يتطلب معاينة', 'Requires Inspection') : formatIqd(svc.basePriceIqd, locale)}
+                      </span>
+                    </div>
+                    <h2 className="mt-2 text-xl font-bold text-slate-950">
+                      {locale === 'ar' ? svc.nameAr : svc.nameEn}
+                    </h2>
+                    <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                      {locale === 'ar' ? svc.descriptionAr : svc.descriptionEn}
                     </p>
-                  )}
-                </div>
-                <div className="mt-6 border-t border-slate-100 pt-4">
-                  <Link
-                    to={`/book?service=${svc.id}`}
-                    className="inline-flex items-center rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors"
-                  >
-                    {t('احجز الآن', 'Book Now')}
-                  </Link>
+                    {svc.termsAr && (
+                      <p className="mt-3 text-xs text-slate-500">
+                        {t('الشروط:', 'Terms:')} {svc.termsAr}
+                      </p>
+                    )}
+                    {!avail.bookable && (
+                      <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                        {avail.reasonAr || t('متوقف مؤقتاً عن استقبال الطلبات', 'Temporarily paused')}
+                      </p>
+                    )}
+                    {avail.bookable && avail.status === 'restricted' && avail.reasonAr && (
+                      <p className="mt-3 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800">
+                        {avail.reasonAr}
+                      </p>
+                    )}
+                  </div>
+                  <div className="mt-6 border-t border-slate-100 pt-4">
+                    {avail.bookable ? (
+                      <Link
+                        to={`/book?service=${svc.id}`}
+                        className="inline-flex items-center rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors"
+                      >
+                        {t('احجز الآن', 'Book Now')}
+                      </Link>
+                    ) : (
+                      <span className="inline-flex items-center rounded-xl bg-slate-200 px-4 py-2 text-xs font-semibold text-slate-500">
+                        {t('متوقف مؤقتاً', 'Temporarily Unavailable')}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </PageTransition>
@@ -172,24 +250,32 @@ export const PricingPage: React.FC = () => {
 
   const { data } = useQuery({
     queryKey: ['public-services'],
-    queryFn: () =>
-      apiRequest<{ services: ServiceRow[]; items: ServiceItemRow[] }>('/api/public/services'),
+    queryFn: () => apiRequest<PublicServicesCatalog>('/api/public/services'),
   });
 
   const svcMap = new Map((data?.services ?? []).map((s) => [s.id, s]));
+  const fabricMap = new Map((data?.fabrics ?? []).map((f) => [f.id, f]));
+  const svcAvailMap = new Map(
+    (data?.availability ?? []).filter((a) => a.entityType === 'service').map((a) => [a.entityId, a]),
+  );
+  const itemAvailMap = new Map(
+    (data?.availability ?? []).filter((a) => a.entityType === 'item').map((a) => [a.entityId, a]),
+  );
+  const mediaAssets = data?.mediaAssets ?? [];
+
   const items = (data?.items ?? []).filter(
     (item) => selectedServiceId === 'all' || item.serviceId === selectedServiceId,
   );
 
   return (
-    <PageTransition className="mx-auto max-w-5xl px-4 py-14 sm:px-6">
+    <PageTransition className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
       <h1 className="text-3xl font-bold text-slate-950">
-        {t('لائحة الأسعار المعتمدة (IQD)', 'Official Service Price List (IQD)')}
+        {t('لائحة الأسعار والأقمشة المعتمدة (IQD)', 'Official Service & Fabric Price List (IQD)')}
       </h1>
       <p className="mt-2 text-sm text-slate-600">
         {t(
-          'الأسعار محدثة مباشرة من لوحة إدارة غيمة لوندري. التوصيل مجاني داخل مجمع دار السلام للطلبات فوق 25,000 د.ع.',
-          'Live pricing managed directly from the Ghayma ERP catalog. Free pickup & delivery in Dar Al-Salam above 25,000 IQD.',
+          'الأسعار محدثة مباشرة من لوحة إدارة غيمة لوندري وتشمل دعم نوع القماش وطرق التسعير المتعددة. التوصيل مجاني داخل مجمع دار السلام للطلبات فوق 25,000 د.ع.',
+          'Live pricing synced from Ghayma ERP with fabric care & measurement pricing. Free pickup/delivery in Dar Al-Salam above 25,000 IQD.',
         )}
       </p>
 
@@ -221,35 +307,59 @@ export const PricingPage: React.FC = () => {
         ))}
       </div>
 
-      <div className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <div className="mt-6 overflow-x-auto rounded-2xl border border-slate-200 bg-white">
         <table className="w-full text-start text-sm">
           <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500">
             <tr>
               <th className="px-5 py-3.5 text-start font-semibold">{t('القطعة / البند', 'Item')}</th>
-              <th className="px-5 py-3.5 text-start font-semibold">{t('الخدمة', 'Service')}</th>
-              <th className="px-5 py-3.5 text-start font-semibold">{t('الوحدة', 'Unit')}</th>
+              <th className="px-5 py-3.5 text-start font-semibold">{t('الخدمة والأقمشة', 'Service & Fabrics')}</th>
+              <th className="px-5 py-3.5 text-start font-semibold">{t('الوحدة / التسعير', 'Unit & Method')}</th>
               <th className="px-5 py-3.5 text-end font-semibold">{t('السعر', 'Price')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {items.map((item) => {
               const svc = svcMap.get(item.serviceId);
-              const imgSrc = item.imageUrl || svc?.imageUrl || null;
+              const visual = resolveCatalogItemVisual({
+                serviceId: item.serviceId,
+                serviceItemId: item.id,
+                assets: mediaAssets,
+                itemImageUrl: item.imageUrl,
+                serviceImageUrl: svc?.imageUrl,
+              });
+              const method = item.pricingMethod || svc?.pricingMethod || 'per_piece';
+              const isInspection = method === 'inspection';
+              const linkedFabrics = (data?.itemFabrics ?? [])
+                .filter((lnk) => lnk.serviceItemId === item.id)
+                .map((lnk) => fabricMap.get(lnk.fabricId))
+                .filter((f): f is FabricRow => Boolean(f));
+              const bookability = evaluateBookability({
+                service: svcAvailMap.get(item.serviceId) ?? null,
+                item: itemAvailMap.get(item.id) ?? null,
+              });
+
               return (
                 <tr key={item.id} className="hover:bg-slate-50/70">
                   <td className="px-5 py-3.5 font-medium text-slate-900">
                     <div className="flex items-center gap-3">
-                      {imgSrc && (
+                      {visual.imageUrl && (
                         <img
-                          src={imgSrc}
+                          src={visual.imageUrl}
                           alt={locale === 'ar' ? item.nameAr : item.nameEn}
-                          className="h-9 w-9 rounded-lg border border-slate-200 object-cover"
+                          className="h-11 w-14 rounded-lg border border-slate-200 object-cover shrink-0"
                         />
                       )}
                       <div>
-                        <span className="block font-semibold text-slate-900">
-                          {locale === 'ar' ? item.nameAr : item.nameEn}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-900">
+                            {locale === 'ar' ? item.nameAr : item.nameEn}
+                          </span>
+                          {!bookability.bookable && (
+                            <span className="text-[11px] font-bold text-amber-700">
+                              · {t('متوقف مؤقتاً', 'Paused')}
+                            </span>
+                          )}
+                        </div>
                         {(locale === 'ar' ? item.descriptionAr : item.descriptionEn) && (
                           <span className="mt-0.5 block text-xs font-normal text-slate-500">
                             {locale === 'ar' ? item.descriptionAr : item.descriptionEn}
@@ -259,11 +369,31 @@ export const PricingPage: React.FC = () => {
                     </div>
                   </td>
                   <td className="px-5 py-3.5 text-slate-600">
-                    {svc ? (locale === 'ar' ? svc.nameAr : svc.nameEn) : '—'}
+                    <span className="block font-medium text-slate-800">
+                      {svc ? (locale === 'ar' ? svc.nameAr : svc.nameEn) : '—'}
+                    </span>
+                    {linkedFabrics.length > 0 && (
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        {linkedFabrics
+                          .slice(0, 4)
+                          .map((fab) => (locale === 'ar' ? fab.nameAr : fab.nameEn))
+                          .join(' · ')}
+                        {linkedFabrics.length > 4 ? ` (+${linkedFabrics.length - 4})` : ''}
+                      </p>
+                    )}
                   </td>
-                  <td className="px-5 py-3.5 text-slate-500">{item.unitLabelAr}</td>
+                  <td className="px-5 py-3.5 text-slate-500 text-xs">
+                    <span className="block font-semibold text-slate-700">{item.unitLabelAr}</span>
+                    <span>{getPricingMethodLabel(method, locale)}</span>
+                  </td>
                   <td className="px-5 py-3.5 text-end font-mono font-semibold text-slate-900 tabular-nums">
-                    {formatIqd(item.priceIqd, locale)}
+                    {isInspection ? (
+                      <span className="text-amber-700 text-xs font-bold">
+                        {t('يتطلب معاينة', 'Requires Inspection')}
+                      </span>
+                    ) : (
+                      formatIqd(item.priceIqd, locale)
+                    )}
                   </td>
                 </tr>
               );

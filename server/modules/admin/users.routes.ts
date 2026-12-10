@@ -13,10 +13,10 @@ import {
   roles,
   userRoles,
 } from '../../../src/db/schema.ts';
-import { adminAuth } from '../../../src/lib/firebase-admin.ts';
 import { requireAuth, requirePermission, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
 import { hashPassword } from '../../utils/passwordAuth.ts';
+import { provisionSupabaseAuthUser, updateSupabaseAuthUser } from '../../utils/supabaseAdmin.ts';
 import {
   ALL_ROLES,
   canAssignRole,
@@ -33,7 +33,7 @@ usersAdminRouter.get('/', requirePermission('users.read'), async (_req, res) => 
     const allProfiles = await db
       .select({
         id: profiles.id,
-        firebaseUid: profiles.firebaseUid,
+        supabaseUserId: profiles.supabaseUserId,
         fullName: profiles.fullName,
         username: profiles.username,
         email: profiles.email,
@@ -155,19 +155,12 @@ usersAdminRouter.post('/', async (req: AuthRequest, res) => {
     }
 
     const passwordHash = hashPassword(input.password);
-    let firebaseUid = `local:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
-
-    // Attempt optional Firebase Auth creation if IAM allows; PostgreSQL scrypt auth remains authoritative
-    try {
-      const fbUser = await adminAuth.createUser({
-        email: normalizedEmail,
-        password: input.password,
-        displayName: input.fullName,
-      });
-      firebaseUid = fbUser.uid;
-    } catch {
-      // Safe fallback to local scrypt-verified Cloud SQL profile
-    }
+    const supabaseUserId = await provisionSupabaseAuthUser({
+      email: normalizedEmail,
+      password: input.password,
+      fullName: input.fullName,
+      phone: input.phone,
+    });
 
     const created = await db.transaction(async (tx) => {
       if (input.apartmentId) {
@@ -181,7 +174,7 @@ usersAdminRouter.post('/', async (req: AuthRequest, res) => {
       const [profile] = await tx
         .insert(profiles)
         .values({
-          firebaseUid,
+          supabaseUserId,
           fullName: input.fullName,
           username: input.username ?? null,
           email: normalizedEmail,
@@ -320,14 +313,10 @@ usersAdminRouter.patch(
       .set({ passwordHash: newHash, updatedAt: new Date() })
       .where(eq(profiles.id, targetProfileId));
 
-    if (!targetProfile.firebaseUid.startsWith('pending:') && !targetProfile.firebaseUid.startsWith('local:')) {
-      try {
-        await adminAuth.updateUser(targetProfile.firebaseUid, {
-          password: parsed.data.newPassword,
-        });
-      } catch {
-        // DB scrypt hash remains authoritative
-      }
+    if (targetProfile.supabaseUserId) {
+      await updateSupabaseAuthUser(targetProfile.supabaseUserId, {
+        password: parsed.data.newPassword,
+      }).catch(() => {});
     }
 
     await writeAuditLog({
@@ -407,16 +396,7 @@ usersAdminRouter.patch('/:profileId/role', requirePermission('users.manage_staff
     }
   });
 
-  // Sync Firebase Custom Claims if user already has a real Firebase UID
-  if (!targetProfile.firebaseUid.startsWith('pending:') && !targetProfile.firebaseUid.startsWith('local:')) {
-    try {
-      await adminAuth.setCustomUserClaims(targetProfile.firebaseUid, {
-        role: parsed.data.roleCode,
-      });
-    } catch {
-      // Custom claims require IAM on hosted tier; DB RBAC remains authoritative
-    }
-  }
+  // Database RBAC (user_roles) is authoritative across Supabase & Express APIs
 
   await writeAuditLog({
     actorProfileId: actor.profileId,

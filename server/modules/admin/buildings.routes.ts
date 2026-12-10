@@ -14,10 +14,10 @@ import {
   roles,
   userRoles,
 } from '../../../src/db/schema.ts';
-import { adminAuth } from '../../../src/lib/firebase-admin.ts';
 import { requireAuth, requirePermission, type AuthRequest } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../../utils/audit.ts';
 import { hashPassword } from '../../utils/passwordAuth.ts';
+import { provisionSupabaseAuthUser, updateSupabaseAuthUser } from '../../utils/supabaseAdmin.ts';
 
 export const buildingsAdminRouter = Router();
 
@@ -213,18 +213,12 @@ buildingsAdminRouter.post('/apartment-account', requirePermission('customers.wri
     }
 
     const passwordHash = hashPassword(input.password);
-    let firebaseUid = `local:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
-
-    try {
-      const fbUser = await adminAuth.createUser({
-        email: normalizedEmail,
-        password: input.password,
-        displayName: input.fullName,
-      });
-      firebaseUid = fbUser.uid;
-    } catch {
-      // Safe fallback to local scrypt-verified Cloud SQL profile
-    }
+    const supabaseUserId = await provisionSupabaseAuthUser({
+      email: normalizedEmail,
+      password: input.password,
+      fullName: input.fullName,
+      phone: input.phone,
+    });
 
     const result = await db.transaction(async (tx) => {
       const [apt] = await tx
@@ -236,7 +230,7 @@ buildingsAdminRouter.post('/apartment-account', requirePermission('customers.wri
       const [profile] = await tx
         .insert(profiles)
         .values({
-          firebaseUid,
+          supabaseUserId,
           fullName: input.fullName,
           email: normalizedEmail,
           passwordHash,
@@ -361,16 +355,12 @@ buildingsAdminRouter.patch(
           ? hashPassword(input.newPassword)
           : profileRow.passwordHash;
 
-      if (input.newPassword && input.newPassword.length >= 6 && profileRow.firebaseUid && !profileRow.firebaseUid.startsWith('local:')) {
-        try {
-          await adminAuth.updateUser(profileRow.firebaseUid, {
-            email: normalizedEmail,
-            password: input.newPassword,
-            displayName: input.fullName,
-          });
-        } catch {
-          // Local Cloud SQL password hash stays authoritative
-        }
+      if (profileRow.supabaseUserId) {
+        await updateSupabaseAuthUser(profileRow.supabaseUserId, {
+          email: normalizedEmail,
+          fullName: input.fullName,
+          ...(input.newPassword && input.newPassword.length >= 6 ? { password: input.newPassword } : {}),
+        }).catch(() => {});
       }
 
       const updated = await db.transaction(async (tx) => {
