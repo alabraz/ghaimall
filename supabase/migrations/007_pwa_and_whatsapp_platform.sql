@@ -150,3 +150,25 @@ BEGIN
       USING (setting_key = 'default');
   END IF;
 END $$;
+
+DO $$
+DECLARE
+  t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'pwa_settings',
+    'whatsapp_connections',
+    'whatsapp_conversations',
+    'whatsapp_message_templates',
+    'whatsapp_outbox',
+    'whatsapp_customer_consents'
+  ]
+  LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_updated_at ON public.%I', t, t);
+    EXECUTE format(
+      'CREATE TRIGGER trg_%I_updated_at BEFORE UPDATE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()',
+      t, t
+    );
+  END LOOP;
+END $$;
+

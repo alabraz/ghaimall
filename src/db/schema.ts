@@ -29,6 +29,7 @@ export const profiles = pgTable(
     phoneVerified: boolean('phone_verified').notNull().default(false),
     phoneVerificationMethod: text('phone_verification_method').notNull().default('unverified'),
     accountType: text('account_type').notNull().default('CUSTOMER'), // CUSTOMER | EMPLOYEE | ADMIN
+    role: text('role').notNull().default('customer'), // customer | staff | admin | super_admin
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

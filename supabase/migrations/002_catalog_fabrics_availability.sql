@@ -63,3 +63,9 @@ CREATE TABLE IF NOT EXISTS public.service_availability (
 
 CREATE UNIQUE INDEX IF NOT EXISTS service_availability_entity_idx
   ON public.service_availability(entity_type, entity_id);
+
+DROP TRIGGER IF EXISTS trg_service_availability_updated_at ON public.service_availability;
+CREATE TRIGGER trg_service_availability_updated_at
+  BEFORE UPDATE ON public.service_availability
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
