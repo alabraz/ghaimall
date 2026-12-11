@@ -95,11 +95,19 @@ async function ensureDatabaseReady(): Promise<boolean> {
         `Database schema synchronized automatically (${schemaStatus.executedStatements} statements).`,
       );
     }
+  } catch (err) {
+    console.warn(
+      'Database schema sync warning (will still attempt catalog/seed check):',
+      err instanceof Error ? err.message : err,
+    );
+  }
+
+  try {
     await runFullSeed();
     return true;
   } catch (err) {
     console.warn(
-      'Database schema/seed initialization skipped or failed:',
+      'Database seed initialization skipped or failed:',
       err instanceof Error ? err.message : err,
     );
     return false;
@@ -157,15 +165,31 @@ async function startServer() {
   app.use('/api', apiLimiter);
 
   // Healthcheck (Hostinger Node.js / Cloud Run / Load Balancer)
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
     const supaServer = getSupabaseServerConfig();
     const supaStorage = getSupabaseStorageStatus();
+    let databaseConnected = false;
+    let servicesCount: number | null = null;
+    if (hasDatabaseEnv()) {
+      try {
+        const result = await Promise.race([
+          pool.query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM public.services'),
+          new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('health_db_timeout')), 2000)),
+        ]);
+        databaseConnected = true;
+        servicesCount = Number(result.rows[0]?.cnt ?? 0);
+      } catch {
+        databaseConnected = false;
+      }
+    }
     res.json({
       status: 'ok',
       service: 'ghayma-laundry-api',
       runtime: 'nodejs',
       mode: isProduction ? 'production' : 'development',
       databaseConfigured: hasDatabaseEnv(),
+      databaseConnected,
+      servicesCount,
       supabaseAuthConfigured: supaServer.isPublicConfigured && supaServer.isAdminConfigured,
       supabaseStorageConfigured: supaStorage.isConfigured,
       businessWhatsapp: BUSINESS_WHATSAPP_LOCAL,
@@ -236,10 +260,10 @@ async function startServer() {
     return ready;
   });
 
-  // Wait up to 4s so normal/fresh DB schema + seed completes before accepting first requests
+  // Wait up to 8s so catalog seed + schema check completes before accepting first requests
   await Promise.race([
     dbReadyPromise,
-    new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+    new Promise<void>((resolve) => setTimeout(resolve, 8000)),
   ]);
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {

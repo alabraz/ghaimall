@@ -55,126 +55,139 @@ const BENIGN_PG_SCHEMA_CODES = new Set([
   '42701', // duplicate_column
 ]);
 
+const NETWORK_FALLBACK_CODES = new Set([
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNRESET',
+]);
+
+export function isNetworkFallbackError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string; cause?: { code?: string } };
+  const code = e?.code || e?.cause?.code || '';
+  if (code && NETWORK_FALLBACK_CODES.has(code)) return true;
+  const msg = (e?.message || '').toLowerCase();
+  return (
+    msg.includes('timeout') ||
+    msg.includes('enetunreach') ||
+    msg.includes('econnrefused') ||
+    msg.includes('connection terminated')
+  );
+}
+
 export interface EnsureSchemaResult {
   alreadyUpToDate: boolean;
   executedStatements: number;
   skippedNoDbConfig?: boolean;
+  usedPoolerFallback?: boolean;
 }
+
+const PROBE_SQL = `
+  SELECT
+    (to_regclass('public.roles') IS NOT NULL) AS has_roles,
+    (to_regclass('public.customer_notifications') IS NOT NULL) AS has_notifications,
+    (to_regclass('public.whatsapp_settings') IS NOT NULL) AS has_ws_settings,
+    (to_regclass('public.media_deletion_jobs') IS NOT NULL) AS has_jobs,
+    (to_regclass('public.media_deletion_logs') IS NOT NULL) AS has_logs,
+    (to_regclass('public.notification_preferences') IS NOT NULL) AS has_prefs,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'customer_notifications' AND column_name = 'event_key'
+    ) AS has_event_key,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'delivered_at'
+    ) AS has_delivered_at,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'order_photos' AND column_name = 'object_key'
+    ) AS has_object_key,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'whatsapp_messages' AND column_name = 'idempotency_key'
+    ) AS has_idempotency_key,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'service_items' AND column_name = 'description_ar'
+    ) AS has_item_desc,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'service_items' AND column_name = 'sort_order'
+    ) AS has_item_sort_order,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'supabase_user_id'
+    ) AS has_supabase_user_id,
+    (to_regclass('public.fabrics') IS NOT NULL) AS has_fabrics,
+    (to_regclass('public.item_fabrics') IS NOT NULL) AS has_item_fabrics,
+    (to_regclass('public.service_options') IS NOT NULL) AS has_service_options,
+    (to_regclass('public.service_availability') IS NOT NULL) AS has_service_availability,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'order_items' AND column_name = 'fabric_id'
+    ) AS has_order_item_fabric,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'whatsapp_messages' AND column_name = 'attempts'
+    ) AS has_whatsapp_attempts,
+    (to_regclass('public.push_subscriptions') IS NOT NULL) AS has_push_subscriptions,
+    (to_regclass('public.customer_reminders') IS NOT NULL) AS has_customer_reminders,
+    (to_regclass('public.catalog_media_assets') IS NOT NULL) AS has_catalog_media_assets,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'customer_notifications' AND column_name = 'notification_type'
+    ) AS has_notif_status,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'client_idempotency_key'
+    ) AS has_order_idempotency,
+    (to_regclass('public.pwa_settings') IS NOT NULL) AS has_pwa_settings,
+    (to_regclass('public.whatsapp_connections') IS NOT NULL) AS has_wa_connections,
+    (to_regclass('public.whatsapp_conversations') IS NOT NULL) AS has_wa_conversations,
+    (to_regclass('public.whatsapp_message_templates') IS NOT NULL) AS has_wa_templates,
+    (to_regclass('public.whatsapp_outbox') IS NOT NULL) AS has_wa_outbox,
+    (to_regclass('public.whatsapp_customer_consents') IS NOT NULL) AS has_wa_consents,
+    EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'whatsapp_messages' AND column_name = 'conversation_id'
+    ) AS has_wa_msg_conversation_id
+`;
 
 export async function ensureDatabaseSchema(
   env: Record<string, string | undefined> = process.env,
 ): Promise<EnsureSchemaResult> {
-  if (!env.SUPABASE_DATABASE_URL && !env.DATABASE_URL && !env.SQL_HOST) {
+  if (!env.SUPABASE_DATABASE_URL && !env.SUPABASE_DIRECT_DATABASE_URL && !env.DATABASE_URL && !env.SQL_HOST) {
     return { alreadyUpToDate: true, executedStatements: 0, skippedNoDbConfig: true };
   }
 
-  const probePool = new Pool(
-    buildPgPoolConfig(env, { preferAdminCredentials: true, preferDirectUrl: true }),
+  const directConfig = buildPgPoolConfig(env, { preferAdminCredentials: true, preferDirectUrl: true });
+  const poolerConfig = buildPgPoolConfig(env, { preferAdminCredentials: true, preferDirectUrl: false });
+  const hasDistinctPoolerFallback = Boolean(
+    poolerConfig.connectionString &&
+      directConfig.connectionString &&
+      poolerConfig.connectionString !== directConfig.connectionString,
   );
 
+  let activePool = new Pool(directConfig);
+  let usedPoolerFallback = false;
+
   try {
-    const probe = await probePool.query<{
-      has_roles: boolean;
-      has_notifications: boolean;
-      has_ws_settings: boolean;
-      has_jobs: boolean;
-      has_logs: boolean;
-      has_prefs: boolean;
-      has_event_key: boolean;
-      has_delivered_at: boolean;
-      has_object_key: boolean;
-      has_idempotency_key: boolean;
-      has_item_desc: boolean;
-      has_item_sort_order: boolean;
-      has_supabase_user_id: boolean;
-      has_fabrics: boolean;
-      has_item_fabrics: boolean;
-      has_service_options: boolean;
-      has_service_availability: boolean;
-      has_order_item_fabric: boolean;
-      has_whatsapp_attempts: boolean;
-      has_push_subscriptions: boolean;
-      has_customer_reminders: boolean;
-      has_catalog_media_assets: boolean;
-      has_notif_status: boolean;
-      has_order_idempotency: boolean;
-      has_pwa_settings: boolean;
-      has_wa_connections: boolean;
-      has_wa_conversations: boolean;
-      has_wa_templates: boolean;
-      has_wa_outbox: boolean;
-      has_wa_consents: boolean;
-      has_wa_msg_conversation_id: boolean;
-    }>(`
-      SELECT
-        (to_regclass('public.roles') IS NOT NULL) AS has_roles,
-        (to_regclass('public.customer_notifications') IS NOT NULL) AS has_notifications,
-        (to_regclass('public.whatsapp_settings') IS NOT NULL) AS has_ws_settings,
-        (to_regclass('public.media_deletion_jobs') IS NOT NULL) AS has_jobs,
-        (to_regclass('public.media_deletion_logs') IS NOT NULL) AS has_logs,
-        (to_regclass('public.notification_preferences') IS NOT NULL) AS has_prefs,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'customer_notifications' AND column_name = 'event_key'
-        ) AS has_event_key,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'delivered_at'
-        ) AS has_delivered_at,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'order_photos' AND column_name = 'object_key'
-        ) AS has_object_key,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'whatsapp_messages' AND column_name = 'idempotency_key'
-        ) AS has_idempotency_key,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'service_items' AND column_name = 'description_ar'
-        ) AS has_item_desc,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'service_items' AND column_name = 'sort_order'
-        ) AS has_item_sort_order,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'supabase_user_id'
-        ) AS has_supabase_user_id,
-        (to_regclass('public.fabrics') IS NOT NULL) AS has_fabrics,
-        (to_regclass('public.item_fabrics') IS NOT NULL) AS has_item_fabrics,
-        (to_regclass('public.service_options') IS NOT NULL) AS has_service_options,
-        (to_regclass('public.service_availability') IS NOT NULL) AS has_service_availability,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'order_items' AND column_name = 'fabric_id'
-        ) AS has_order_item_fabric,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'whatsapp_messages' AND column_name = 'attempts'
-        ) AS has_whatsapp_attempts,
-        (to_regclass('public.push_subscriptions') IS NOT NULL) AS has_push_subscriptions,
-        (to_regclass('public.customer_reminders') IS NOT NULL) AS has_customer_reminders,
-        (to_regclass('public.catalog_media_assets') IS NOT NULL) AS has_catalog_media_assets,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'customer_notifications' AND column_name = 'notification_type'
-        ) AS has_notif_status,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'client_idempotency_key'
-        ) AS has_order_idempotency,
-        (to_regclass('public.pwa_settings') IS NOT NULL) AS has_pwa_settings,
-        (to_regclass('public.whatsapp_connections') IS NOT NULL) AS has_wa_connections,
-        (to_regclass('public.whatsapp_conversations') IS NOT NULL) AS has_wa_conversations,
-        (to_regclass('public.whatsapp_message_templates') IS NOT NULL) AS has_wa_templates,
-        (to_regclass('public.whatsapp_outbox') IS NOT NULL) AS has_wa_outbox,
-        (to_regclass('public.whatsapp_customer_consents') IS NOT NULL) AS has_wa_consents,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'whatsapp_messages' AND column_name = 'conversation_id'
-        ) AS has_wa_msg_conversation_id
-    `);
+    let probe: { rows: Array<Record<string, boolean>> };
+    try {
+      probe = await activePool.query<Record<string, boolean>>(PROBE_SQL);
+    } catch (directErr) {
+      if (hasDistinctPoolerFallback && isNetworkFallbackError(directErr)) {
+        await activePool.end().catch(() => {});
+        activePool = new Pool(poolerConfig);
+        usedPoolerFallback = true;
+        probe = await activePool.query<Record<string, boolean>>(PROBE_SQL);
+      } else {
+        throw directErr;
+      }
+    }
 
     const row = probe.rows[0];
     if (
@@ -211,16 +224,22 @@ export async function ensureDatabaseSchema(
       row.has_wa_consents &&
       row.has_wa_msg_conversation_id
     ) {
-      return { alreadyUpToDate: true, executedStatements: 0 };
+      return { alreadyUpToDate: true, executedStatements: 0, usedPoolerFallback };
     }
 
     const drizzleDir = path.resolve(process.cwd(), 'drizzle');
     const supabaseMigrationsDir = path.resolve(process.cwd(), 'supabase', 'migrations');
 
     let executedStatements = 0;
-    const client = await probePool.connect();
+    const client = await activePool.connect();
     try {
-      await client.query('SELECT pg_advisory_lock(78420911)');
+      let locked = false;
+      try {
+        await client.query('SELECT pg_advisory_lock(78420911)');
+        locked = true;
+      } catch {
+        // Transaction-mode PgBouncer may disallow session advisory locks; proceed safely with IF NOT EXISTS DDL.
+      }
       try {
         if (fs.existsSync(drizzleDir)) {
           const sqlFiles = fs
@@ -288,14 +307,16 @@ export async function ensureDatabaseSchema(
           }
         }
       } finally {
-        await client.query('SELECT pg_advisory_unlock(78420911)').catch(() => {});
+        if (locked) {
+          await client.query('SELECT pg_advisory_unlock(78420911)').catch(() => {});
+        }
       }
     } finally {
       client.release();
     }
 
-    return { alreadyUpToDate: false, executedStatements };
+    return { alreadyUpToDate: false, executedStatements, usedPoolerFallback };
   } finally {
-    await probePool.end().catch(() => {});
+    await activePool.end().catch(() => {});
   }
 }

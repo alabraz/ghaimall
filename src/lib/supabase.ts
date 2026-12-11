@@ -3,14 +3,16 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 declare const __GH_SUPABASE_URL__: string | undefined;
 declare const __GH_SUPABASE_PUBLISHABLE_KEY__: string | undefined;
 
+const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+
 const supabaseUrl = (
-  import.meta.env.VITE_SUPABASE_URL ||
+  metaEnv?.VITE_SUPABASE_URL ||
   (typeof __GH_SUPABASE_URL__ !== 'undefined' ? __GH_SUPABASE_URL__ : '') ||
   ''
 ).trim();
 
 const supabasePublishableKey = (
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  metaEnv?.VITE_SUPABASE_PUBLISHABLE_KEY ||
   (typeof __GH_SUPABASE_PUBLISHABLE_KEY__ !== 'undefined' ? __GH_SUPABASE_PUBLISHABLE_KEY__ : '') ||
   ''
 ).trim();

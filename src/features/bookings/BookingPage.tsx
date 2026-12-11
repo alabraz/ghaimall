@@ -30,6 +30,7 @@ import { PageTransition, StepTransition } from '../../components/MotionPrimitive
 import { QrCodeCanvas } from '../../components/QrCodeCanvas.tsx';
 import { VisualLocationSelector } from '../../components/VisualLocationSelector.tsx';
 import { apiRequest } from '../../lib/apiClient.ts';
+import { fetchPublicServicesCatalog } from '../../lib/publicCatalog.ts';
 import { useAuth } from '../../lib/authContext.tsx';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSiteSettings } from '../../lib/siteSettingsContext.tsx';
@@ -279,17 +280,14 @@ export const BookingPage: React.FC = () => {
     queryFn: () => apiRequest<PortalMeSnapshot>('/api/portal/me', { requireAuthToken: true }),
   });
 
-  const { data: catalog } = useQuery({
+  const {
+    data: catalog,
+    isLoading: catalogLoading,
+    isError: catalogError,
+    refetch: refetchCatalog,
+  } = useQuery({
     queryKey: ['public-services'],
-    queryFn: () =>
-      apiRequest<{
-        services: ServiceRow[];
-        items: ServiceItemRow[];
-        fabrics?: FabricRow[];
-        itemFabrics?: ItemFabricLink[];
-        availability?: AvailabilityRow[];
-        mediaAssets?: CatalogMediaAssetLite[];
-      }>('/api/public/services'),
+    queryFn: fetchPublicServicesCatalog,
   });
 
   const { data: complexData } = useQuery({
@@ -1181,6 +1179,40 @@ export const BookingPage: React.FC = () => {
                   <h2 className="text-lg font-bold text-slate-950">
                     01. {t('اختيار الخدمة والقطع ونوع القماش', 'Select Garments, Services & Fabrics')}
                   </h2>
+
+                  {catalogLoading ? (
+                    <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      {[1, 2, 3, 4].map((n) => (
+                        <div key={n} className="h-32 animate-pulse rounded-xl border border-slate-200 bg-slate-50" />
+                      ))}
+                    </div>
+                  ) : catalogError ? (
+                    <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-5 text-center">
+                      <p className="text-sm font-semibold text-red-900">
+                        {t('تعذر تحميل الخدمات والأسعار من الخادم.', 'Unable to load services and pricing from server.')}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void refetchCatalog()}
+                        className="mt-3 rounded-lg bg-red-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
+                      >
+                        {t('إعادة المحاولة', 'Try Again')}
+                      </button>
+                    </div>
+                  ) : (catalog?.services ?? []).length === 0 ? (
+                    <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-5 text-center">
+                      <p className="text-sm font-semibold text-amber-900">
+                        {t('لا توجد خدمات متوفرة حالياً في النظام.', 'No services are currently available.')}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void refetchCatalog()}
+                        className="mt-3 rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                      >
+                        {t('تحديث الخدمات', 'Refresh Services')}
+                      </button>
+                    </div>
+                  ) : null}
 
                   {/* Service Filter Tabs */}
                   <div className="mt-4 flex flex-wrap gap-2">

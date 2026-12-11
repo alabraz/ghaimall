@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, Mail, MapPin, Phone, Send } from 'lucide-react';
 import { PageTransition, RevealSection } from '../../components/MotionPrimitives.tsx';
-import { apiRequest } from '../../lib/apiClient.ts';
+import { fetchPublicServicesCatalog } from '../../lib/publicCatalog.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSiteSettings } from '../../lib/siteSettingsContext.tsx';
 import {
@@ -123,15 +123,16 @@ export const AboutPage: React.FC = () => {
 
 export const ServicesPage: React.FC = () => {
   const { t, locale } = useI18n();
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['public-services'],
-    queryFn: () => apiRequest<PublicServicesCatalog>('/api/public/services'),
+    queryFn: fetchPublicServicesCatalog,
   });
 
   const svcAvailMap = new Map(
     (data?.availability ?? []).filter((a) => a.entityType === 'service').map((a) => [a.entityId, a]),
   );
   const mediaAssets = data?.mediaAssets ?? [];
+  const servicesList = data?.services ?? [];
 
   return (
     <PageTransition className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
@@ -160,6 +161,32 @@ export const ServicesPage: React.FC = () => {
           {[1, 2, 3, 4].map((n) => (
             <div key={n} className="h-64 animate-pulse rounded-2xl border border-slate-200 bg-white" />
           ))}
+        </div>
+      ) : isError ? (
+        <div className="mt-10 rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
+          <p className="text-sm font-semibold text-red-900">
+            {t('تعذر تحميل الخدمات من الخادم حالياً.', 'Unable to load services from server right now.')}
+          </p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-4 rounded-xl bg-red-700 px-5 py-2 text-xs font-semibold text-white hover:bg-red-800"
+          >
+            {t('إعادة المحاولة', 'Try Again')}
+          </button>
+        </div>
+      ) : servicesList.length === 0 ? (
+        <div className="mt-10 rounded-2xl border border-amber-200 bg-amber-50 p-8 text-center">
+          <p className="text-sm font-semibold text-amber-900">
+            {t('لا توجد خدمات متاحة للعرض حالياً.', 'No services are currently available to display.')}
+          </p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-4 rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            {t('تحديث القائمة', 'Refresh List')}
+          </button>
         </div>
       ) : (
         <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2">
@@ -248,9 +275,9 @@ export const PricingPage: React.FC = () => {
   const { t, locale } = useI18n();
   const [selectedServiceId, setSelectedServiceId] = useState<number | 'all'>('all');
 
-  const { data } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['public-services'],
-    queryFn: () => apiRequest<PublicServicesCatalog>('/api/public/services'),
+    queryFn: fetchPublicServicesCatalog,
   });
 
   const svcMap = new Map((data?.services ?? []).map((s) => [s.id, s]));
@@ -307,6 +334,40 @@ export const PricingPage: React.FC = () => {
         ))}
       </div>
 
+      {isLoading ? (
+        <div className="mt-6 h-64 animate-pulse rounded-2xl border border-slate-200 bg-white" />
+      ) : isError ? (
+        <div className="mt-6 rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
+          <p className="text-sm font-semibold text-red-900">
+            {t('تعذر تحميل لائحة الأسعار حالياً.', 'Unable to load the price list right now.')}
+          </p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-4 rounded-xl bg-red-700 px-5 py-2 text-xs font-semibold text-white hover:bg-red-800"
+          >
+            {t('إعادة المحاولة', 'Try Again')}
+          </button>
+        </div>
+      ) : items.length === 0 ? (
+        <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-8 text-center">
+          <p className="text-sm font-semibold text-amber-900">
+            {t('لا توجد بنود تسعير متاحة في هذه الفئة حالياً.', 'No pricing items are currently available in this category.')}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (selectedServiceId !== 'all') setSelectedServiceId('all');
+              else void refetch();
+            }}
+            className="mt-4 rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            {selectedServiceId !== 'all'
+              ? t('عرض جميع الفئات', 'Show All Categories')
+              : t('تحديث الأسعار', 'Refresh Prices')}
+          </button>
+        </div>
+      ) : (
       <div className="mt-6 overflow-x-auto rounded-2xl border border-slate-200 bg-white">
         <table className="w-full text-start text-sm">
           <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500">
@@ -401,6 +462,7 @@ export const PricingPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+      )}
     </PageTransition>
   );
 };

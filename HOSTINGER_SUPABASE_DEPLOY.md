@@ -19,15 +19,13 @@
 
 ## 2. تطبيق ملفات الـ Migrations (SQL + RLS + Storage)
 
-نفّذ ملفات الهجرة الموجودة في `/supabase/migrations/` بالترتيب داخل **Supabase SQL Editor** (أو عبر `psql "$SUPABASE_DIRECT_DATABASE_URL"`):
+نفّذ ملفات التهيئة داخل **Supabase SQL Editor** بالترتيب التالي (أو استخدم ملفات `/supabase/migrations/001..007` بالترتيب):
 
-1. `001_profiles_supabase_auth.sql` — جداول المستخدمين، الأدوار (`SUPER_ADMIN`, `ADMIN`, `MANAGER`, `RECEPTION`, `SALES`, `LAUNDRY_OPS`, `DELIVERY`, `ACCOUNTANT`, `CUSTOMER`) وربط `supabase_user_id`.
-2. `002_catalog_fabrics_availability.sql` — الأقسام الستة (بدون سجاد)، المنتجات، الأقمشة المركزية (`fabrics`)، `item_fabrics`، و`service_availability`.
-3. `003_orders_snapshots_whatsapp_outbox.sql` — حقول الحجز واللقطات المرجعية ومخرجات إرسال واتساب (`recipient_role`, `recipient_phone`, `provider_mode`).
-4. `004_storage_buckets.sql` — إنشاء حاويات التخزين (`order-media` خاصة و`catalog-media` عامة).
-5. `005_rls_policies.sql` — سياسات الحماية Row-Level Security (RLS) للوصول المقيّد.
+1. `supabase/full_schema.sql` — إنشاء جميع الجداول (55 جدولاً)، الفهارس، القيود، حاويات التخزين (`order-media` و`catalog-media`)، وسياسات RLS بما فيها قراءة الكتالوج للزوار.
+2. `supabase/seed_admin.sql` — ربط مستخدم المدير في Supabase Auth بصلاحية `SUPER_ADMIN` المفعّلة.
+3. `supabase/seed_catalog.sql` — تعبئة الأقسام الستة (بدون سجاد)، 15 صنف تسعير، 30 نوع قماش، وروابط الصور والقواعد التسعيرية مباشرة في Supabase.
 
-ملاحظة: عند تشغيل الخادم أول مرة (`npm start` أو `npm run build`), يقوم `ensureDatabaseSchema()` و `runFullSeed()` تلقائياً بمزامنة المخطط وبذر البيانات الافتراضية دون حذف أي بيانات موجودة.
+ملاحظة: عند تشغيل خادم Node.js (`npm start`), يقوم `ensureDatabaseSchema()` و`runFullSeed()` تلقائياً بمزامنة المخطط وتعبئة الخدمات أولاً، كما يقوم `/api/public/services` بالتعبئة التلقائية إذا كانت الجداول فارغة.
 
 ---
 

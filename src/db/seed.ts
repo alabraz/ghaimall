@@ -119,17 +119,18 @@ export async function seedRolesAndPermissions() {
   const dbPerms = await db.select().from(permissions);
   const permByCode = new Map(dbPerms.map((p) => [p.code, p.id]));
 
+  const rolePermRows: Array<{ roleId: number; permissionId: number }> = [];
   for (const r of dbRoles) {
     const roleCode = r.code as RoleCode;
     const assigned = ROLE_PERMISSION_DEFAULTS[roleCode] ?? [];
     for (const code of assigned) {
       const permId = permByCode.get(code);
       if (!permId) continue;
-      await db
-        .insert(rolePermissions)
-        .values({ roleId: r.id, permissionId: permId })
-        .onConflictDoNothing();
+      rolePermRows.push({ roleId: r.id, permissionId: permId });
     }
+  }
+  if (rolePermRows.length > 0) {
+    await db.insert(rolePermissions).values(rolePermRows).onConflictDoNothing();
   }
 }
 
@@ -1121,9 +1122,36 @@ export async function seedCatalogAndFinance() {
   }
 }
 
+let activeCatalogSeedPromise: Promise<boolean> | null = null;
+
+/**
+ * Ensures catalog services/items/fabrics exist when the services table is completely empty
+ * (for example, when full_schema.sql ran in Supabase without running seed_catalog.sql).
+ * Uses a single-flight lock so concurrent requests never double-seed.
+ */
+export async function ensureCatalogSeeded(): Promise<boolean> {
+  if (activeCatalogSeedPromise) {
+    return activeCatalogSeedPromise;
+  }
+
+  activeCatalogSeedPromise = (async () => {
+    const [{ value: servicesCount }] = await db.select({ value: count() }).from(services);
+    if (Number(servicesCount) > 0) {
+      return false;
+    }
+    await seedCatalogAndFinance();
+    return true;
+  })().finally(() => {
+    activeCatalogSeedPromise = null;
+  });
+
+  return activeCatalogSeedPromise;
+}
+
 export async function runFullSeed() {
+  // Seed catalog & finance FIRST so public services & prices are ready immediately (< 1s)
+  await seedCatalogAndFinance();
   await seedRolesAndPermissions();
   const complexStats = await seedDarAlSalamComplex();
-  await seedCatalogAndFinance();
   return complexStats;
 }

@@ -2,9 +2,10 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { and, asc, desc, eq, inArray, isNull, lte, ne, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, lte, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
+import { ensureCatalogSeeded } from '../../../src/db/seed.ts';
 import {
   apartments,
   appSettings,
@@ -390,13 +391,39 @@ publicRouter.get('/services', async (_req, res) => {
       allAvailability.filter((a) => a.entityType === 'item').map((a) => [a.entityId, a]),
     );
 
-    const activeServices = (
+    let activeServices = (
       await db
         .select()
         .from(services)
         .where(eq(services.isActive, true))
         .orderBy(asc(services.sortOrder), asc(services.id))
     ).filter((s) => svcAvailMap.get(s.id)?.isVisible !== false);
+
+    // Self-heal if DB tables were created (e.g., via full_schema.sql) but startup seed hasn't populated services yet
+    if (activeServices.length === 0) {
+      const [{ value: totalServicesCount }] = await db.select({ value: count() }).from(services);
+      if (Number(totalServicesCount) === 0) {
+        const seeded = await ensureCatalogSeeded().catch(() => false);
+        if (seeded) {
+          const refreshedAvailability = await db.select().from(serviceAvailability);
+          svcAvailMap.clear();
+          itemAvailMap.clear();
+          for (const a of refreshedAvailability) {
+            if (a.entityType === 'service') svcAvailMap.set(a.entityId, a);
+            if (a.entityType === 'item') itemAvailMap.set(a.entityId, a);
+          }
+          allAvailability.length = 0;
+          allAvailability.push(...refreshedAvailability);
+          activeServices = (
+            await db
+              .select()
+              .from(services)
+              .where(eq(services.isActive, true))
+              .orderBy(asc(services.sortOrder), asc(services.id))
+          ).filter((s) => svcAvailMap.get(s.id)?.isVisible !== false);
+        }
+      }
+    }
 
     const activeServiceIds = activeServices.map((s) => s.id);
     const activeItems =

@@ -11,7 +11,7 @@ import {
   StaggerCard,
   StaggerGrid,
 } from '../../components/MotionPrimitives.tsx';
-import { apiRequest } from '../../lib/apiClient.ts';
+import { fetchPublicServicesCatalog } from '../../lib/publicCatalog.ts';
 import { PWAInstallButton } from '../../components/PWAInstallButton.tsx';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSiteSettings } from '../../lib/siteSettingsContext.tsx';
@@ -20,7 +20,6 @@ import {
   formatIqd,
   getPricingMethodLabel,
   resolveCatalogItemVisual,
-  type CatalogMediaAssetLite,
 } from '../../utils/domainRules.ts';
 
 interface PublicService {
@@ -43,15 +42,12 @@ export const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const ArrowIcon = locale === 'ar' ? ArrowLeft : ArrowRight;
 
-  const { data } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['public-services'],
-    queryFn: () =>
-      apiRequest<{ services: PublicService[]; mediaAssets?: CatalogMediaAssetLite[] }>(
-        '/api/public/services',
-      ),
+    queryFn: fetchPublicServicesCatalog,
   });
 
-  const servicesList = data?.services ?? [];
+  const servicesList = (data?.services ?? []) as PublicService[];
   const mediaAssets = data?.mediaAssets ?? [];
 
   return (
@@ -194,6 +190,39 @@ export const HomePage: React.FC = () => {
           </Link>
         </div>
 
+        {isLoading ? (
+          <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="h-64 animate-pulse rounded-2xl border border-slate-200 bg-white" />
+            ))}
+          </div>
+        ) : isError ? (
+          <div className="mt-10 rounded-2xl border border-red-200 bg-red-50 p-6 text-center">
+            <p className="text-sm font-semibold text-red-900">
+              {t('تعذر تحميل قائمة الخدمات والأسعار حالياً.', 'Unable to load services and pricing right now.')}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="mt-4 rounded-xl bg-red-700 px-4 py-2 text-xs font-semibold text-white hover:bg-red-800"
+            >
+              {t('إعادة المحاولة', 'Try Again')}
+            </button>
+          </div>
+        ) : servicesList.length === 0 ? (
+          <div className="mt-10 rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center">
+            <p className="text-sm font-semibold text-amber-900">
+              {t('لا توجد خدمات ظاهرة حالياً. يرجى تحديث القائمة أو المحاولة لاحقاً.', 'No services are currently available. Please refresh.')}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="mt-4 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+            >
+              {t('تحديث الخدمات', 'Refresh Services')}
+            </button>
+          </div>
+        ) : (
         <StaggerGrid className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-12">
           {servicesList.slice(0, 6).map((svc, idx) => {
             const isWide = idx === 0 || idx === 3 || idx === 4;
@@ -252,6 +281,7 @@ export const HomePage: React.FC = () => {
             );
           })}
         </StaggerGrid>
+        )}
       </RevealSection>
 
       {/* 3. How Photo Verification & Workflow Works */}
