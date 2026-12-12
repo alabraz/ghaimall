@@ -1,4 +1,4 @@
-import { supabase } from './supabase.ts';
+import { getSupabaseClient } from './supabase.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -11,9 +11,10 @@ export class ApiError extends Error {
 }
 
 export async function getActiveBearerToken(): Promise<string | null> {
-  if (!supabase) return null;
+  const client = getSupabaseClient();
+  if (!client) return null;
   try {
-    const { data } = await supabase.auth.getSession();
+    const { data } = await client.auth.getSession();
     return data.session?.access_token ?? null;
   } catch {
     return null;

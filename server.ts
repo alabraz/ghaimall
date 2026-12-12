@@ -156,6 +156,14 @@ async function startServer() {
 
   app.use(express.json({ limit: '24mb' }));
 
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      console.warn('[HTTP] Malformed JSON request body:', { method: req.method, path: req.originalUrl });
+      return res.status(400).json({ error: 'صيغة البيانات المرسلة غير صالحة' });
+    }
+    return next(err);
+  });
+
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 180,
@@ -214,7 +222,8 @@ async function startServer() {
   app.use('/api/admin/reminders', remindersAdminRouter);
   app.use('/api/admin/media-assets', mediaAssetsAdminRouter);
 
-  app.use('/api', (_req, res) => {
+  app.use('/api', (req, res) => {
+    console.warn('[API 404] Unmatched API route:', { method: req.method, path: req.originalUrl });
     res.status(404).json({ error: 'API endpoint not found' });
   });
 

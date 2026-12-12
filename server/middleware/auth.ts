@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { db } from '../../src/db/index.ts';
 import { customers, employees, profiles, roles, userRoles } from '../../src/db/schema.ts';
 import { hasPermission, type RoleCode } from '../../src/utils/domainRules.ts';
+import { resolveEffectiveRoles } from '../modules/auth/authPolicy.ts';
 import { verifySessionToken } from '../utils/passwordAuth.ts';
 import { verifySupabaseAccessToken } from '../utils/supabaseAdmin.ts';
 
@@ -80,12 +81,6 @@ export function clearSessionCookie(req: Request, res: Response) {
   res.append('Set-Cookie', parts.join('; '));
 }
 
-function normalizeRoleAlias(code: string): RoleCode {
-  if (code === 'RESIDENT') return 'CUSTOMER';
-  if (code === 'STAFF') return 'RECEPTION';
-  return code as RoleCode;
-}
-
 export async function loadActorByProfileId(profileId: string): Promise<AuthenticatedActor | null> {
   const [profile] = await db.select().from(profiles).where(eq(profiles.id, profileId)).limit(1);
   if (!profile) return null;
@@ -99,10 +94,11 @@ export async function loadActorByProfileId(profileId: string): Promise<Authentic
     .innerJoin(roles, eq(userRoles.roleId, roles.id))
     .where(eq(userRoles.profileId, profile.id));
 
-  const roleCodes = assignedRoleRows.map((r) => normalizeRoleAlias(r.code));
-  if (roleCodes.length === 0) {
-    roleCodes.push('CUSTOMER');
-  }
+  const roleCodes = resolveEffectiveRoles({
+    assignedRoles: assignedRoleRows.map((r) => r.code),
+    accountType: profile.accountType,
+    profileRole: profile.role,
+  });
 
   const [empRow] = await db
     .select({ id: employees.id })
@@ -153,19 +149,39 @@ export async function resolveProvisionedSupabaseActor(supabaseToken: string): Pr
           .where(eq(profiles.id, byEmail.id))
           .returning();
         profile = linked;
+      } else if (!byEmail.supabaseUserId && !verifiedUser.emailVerified) {
+        console.warn('[SupabaseAuth] Profile matched by email but Supabase email is not confirmed yet:', {
+          profileId: byEmail.id,
+          email: verifiedUser.email,
+        });
+        throw new Error('EMAIL_NOT_VERIFIED');
       } else if (byEmail.supabaseUserId === verifiedUser.id) {
         profile = byEmail;
+      } else {
+        console.error('[SupabaseAuth] Profile email mapped to a different supabase_user_id:', {
+          profileId: byEmail.id,
+          email: verifiedUser.email,
+          existingSupabaseUserId: byEmail.supabaseUserId,
+          tokenSupabaseUserId: verifiedUser.id,
+        });
       }
     }
   }
 
   // Strictly no automatic self-registration and no email-only SUPER_ADMIN grant
   if (!profile) {
+    console.warn('[SupabaseAuth] Authenticated Supabase user has no provisioned profile:', {
+      supabaseUserId: verifiedUser.id,
+      email: verifiedUser.email,
+    });
     throw new Error('ACCOUNT_NOT_PROVISIONED');
   }
 
   const actor = await loadActorByProfileId(profile.id);
-  if (!actor) throw new Error('ACCOUNT_NOT_PROVISIONED');
+  if (!actor) {
+    console.error('[SupabaseAuth] Profile found but actor failed to load:', { profileId: profile.id });
+    throw new Error('ACCOUNT_NOT_PROVISIONED');
+  }
   return actor;
 }
 

@@ -51,11 +51,17 @@ export async function verifySupabaseAccessToken(accessToken: string): Promise<{
 }> {
   const admin = getSupabaseAdmin();
   if (!admin) {
+    console.error('[SupabaseAuth] verifySupabaseAccessToken failed: SUPABASE_URL or SUPABASE_SECRET_KEY is not configured');
     throw new Error('SUPABASE_NOT_CONFIGURED');
   }
 
   const { data, error } = await admin.auth.getUser(accessToken);
   if (error || !data?.user) {
+    console.error('[SupabaseAuth] admin.auth.getUser rejected access token:', {
+      message: error?.message || 'No user returned',
+      status: (error as { status?: number } | null)?.status ?? null,
+      code: (error as { code?: string } | null)?.code ?? null,
+    });
     throw new Error(error?.message || 'INVALID_SUPABASE_TOKEN');
   }
 
