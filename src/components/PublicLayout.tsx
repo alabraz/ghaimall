@@ -120,7 +120,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
             : 'border-b border-slate-200/50 bg-white/70 backdrop-blur-sm'
         }`}
       >
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6">
+        <div className="mx-auto flex h-14 sm:h-16 max-w-6xl items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6">
           {/* Zone 1: Single-line Brand Wordmark */}
           <Link to="/" className="whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 rounded-lg">
             <BrandMark />

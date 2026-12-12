@@ -390,51 +390,58 @@ export const VisualLocationSelector: React.FC<VisualLocationSelectorProps> = ({
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   {t(
-                    `عرض ${buildingsInCat.length} بناية حقيقية مسجلة في هذه الفئة`,
+                    `عرض ${buildingsInCat.length} بناية مسجلة في هذه الفئة`,
                     `Showing ${buildingsInCat.length} verified buildings`,
                   )}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                {buildingsInCat.length > 6 && (
-                  <input
-                    value={buildingSearch}
-                    onChange={(e) => setBuildingSearch(e.target.value)}
-                    placeholder={t('بحث بالرمز (مثل E4)...', 'Filter code...')}
-                    className="w-36 rounded-xl border border-slate-200 px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
-                  />
-                )}
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                <input
+                  value={buildingSearch}
+                  onChange={(e) => setBuildingSearch(e.target.value)}
+                  placeholder={t('بحث برمز البناية (مثل A1 أو E4)...', 'Search code (e.g. A1, E4)...')}
+                  className="min-h-[44px] flex-1 rounded-xl border border-slate-200 px-3 text-base sm:min-h-[38px] sm:w-44 sm:flex-none sm:text-xs focus:border-blue-600 focus:outline-none"
+                />
                 <button
                   type="button"
-                  onClick={() => onSelectCategory('')}
-                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  onClick={() => {
+                    setBuildingSearch('');
+                    onSelectCategory('');
+                  }}
+                  className="min-h-[44px] rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[38px]"
                 >
                   {t('تغيير الفئة', 'All Categories')}
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-              {buildingsInCat.map((b) => (
-                <motion.button
-                  key={b.id}
-                  type="button"
-                  whileTap={shouldReduce ? undefined : { scale: 0.98 }}
-                  onClick={() => {
-                    onSelectBuilding(b.id);
-                    onSelectFloor('');
-                    onSelectApartment('');
-                  }}
-                  className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/50 p-3.5 text-center transition-colors hover:border-blue-600 hover:bg-blue-50/40"
-                >
-                  <TowerSvg floors={b.totalFloors} active={false} />
-                  <p className="mt-2 font-mono text-base font-bold text-slate-950">{b.buildingCode}</p>
-                  <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                    {b.totalFloors} {t('طابق', 'floors')} · {b.totalApartments} {t('شقة', 'units')}
-                  </p>
-                </motion.button>
-              ))}
-            </div>
+            {buildingsInCat.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
+                {t('لا توجد بناية مطابقة للرمز المدخل.', 'No building matches that code.')}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                {buildingsInCat.map((b) => (
+                  <motion.button
+                    key={b.id}
+                    type="button"
+                    whileTap={shouldReduce ? undefined : { scale: 0.98 }}
+                    onClick={() => {
+                      onSelectBuilding(b.id);
+                      onSelectFloor('');
+                      onSelectApartment('');
+                    }}
+                    className="flex min-h-[112px] flex-col items-center justify-center rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 text-center transition-colors hover:border-blue-600 hover:bg-blue-50/40"
+                  >
+                    <TowerSvg floors={b.totalFloors} active={false} />
+                    <p className="mt-2 font-mono text-base font-bold text-slate-950">{b.buildingCode}</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                      {b.totalFloors} {t('طابق', 'floors')} · {b.totalApartments} {t('شقة', 'units')}
+                    </p>
+                  </motion.button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -457,7 +464,7 @@ export const VisualLocationSelector: React.FC<VisualLocationSelectorProps> = ({
                     onSelectFloor('');
                     onSelectApartment('');
                   }}
-                  className="text-xs font-semibold text-blue-700 hover:underline"
+                  className="min-h-[36px] px-2 text-xs font-semibold text-blue-700 hover:underline"
                 >
                   {t('تغيير البناية', 'Change Bldg')}
                 </button>
@@ -477,7 +484,7 @@ export const VisualLocationSelector: React.FC<VisualLocationSelectorProps> = ({
                   ))}
                 </div>
               ) : (
-                <div className="max-h-72 space-y-1.5 overflow-y-auto pe-1">
+                <div className="max-h-72 space-y-2 overflow-y-auto pe-1">
                   {sortedFloors.map((f) => {
                     const isFloorSelected = Number(selectedFloor) === f.floorNumber;
                     const countOnFloor = floorUnitsMap.get(f.floorNumber)?.length ?? 0;
@@ -489,7 +496,7 @@ export const VisualLocationSelector: React.FC<VisualLocationSelectorProps> = ({
                           onSelectFloor(f.floorNumber);
                           onSelectApartment('');
                         }}
-                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                        className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
                           isFloorSelected
                             ? 'border-blue-600 bg-blue-600 text-white'
                             : 'border-slate-200 bg-slate-50/80 text-slate-800 hover:border-blue-400 hover:bg-blue-50/40'
@@ -550,7 +557,7 @@ export const VisualLocationSelector: React.FC<VisualLocationSelectorProps> = ({
                         type="button"
                         whileTap={shouldReduce ? undefined : { scale: 0.97 }}
                         onClick={() => onSelectApartment(apt.id)}
-                        className={`flex flex-col items-start rounded-xl border p-3 text-start transition-colors ${
+                        className={`flex min-h-[60px] flex-col items-start justify-center rounded-xl border p-3 text-start transition-colors ${
                           active
                             ? 'border-blue-600 bg-blue-50 ring-1 ring-blue-600'
                             : 'border-slate-200 bg-white hover:border-blue-400 hover:bg-slate-50'
@@ -564,8 +571,8 @@ export const VisualLocationSelector: React.FC<VisualLocationSelectorProps> = ({
                         </div>
                         <span className="mt-1 text-[10px] text-slate-500">
                           {apt.isOccupied
-                            ? t('وحدة سكنية مأهولة', 'Occupied unit')
-                            : t('وحدة سكنية مرقمة', 'Indexed unit')}
+                            ? t('وحدة مأهولة', 'Occupied unit')
+                            : t('وحدة مرقمة', 'Indexed unit')}
                         </span>
                       </motion.button>
                     );
